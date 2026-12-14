@@ -14,7 +14,7 @@ Package: mcos-seed-map
 Version: $version-1
 Architecture: $arch
 Maintainer: MC OS <noreply@github.com>
-Depends: libc6, python3, python3-pyqt6, python3-opengl, python3-numpy
+Depends: libc6, python3, python3-pyqt6
 Section: games
 Priority: optional
 Homepage: https://github.com/MCOperatingSystem/seed-map

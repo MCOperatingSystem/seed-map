@@ -10,8 +10,6 @@ BuildRequires:  make
 BuildRequires:  desktop-file-utils
 Requires:       python3
 Requires:       python3-pyqt6
-Requires:       python3-pyopengl
-Requires:       python3-numpy
 
 %global debug_package %{nil}
 

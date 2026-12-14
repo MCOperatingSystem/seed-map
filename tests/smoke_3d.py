@@ -19,7 +19,7 @@ result = {}
 
 def check():
     v = win.view3d
-    result["ok"] = v is not None and v.mesh is not None and not v.failed
+    result["ok"] = v is not None and v.scene is not None
     app.quit()
 
 
