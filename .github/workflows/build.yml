@@ -38,6 +38,8 @@ jobs:
           rpmbuild -bb --define "app_version $version" packaging/mcos-seed-map.spec
           mkdir -p out && cp ~/rpmbuild/RPMS/*/*.rpm out/
           ls -l out
+      - name: The store's "Build from source" works
+        run: MCOS_SYSTEM=rpm MCOS_VERSION=0.0.1 MCOS_OUT=/tmp/src-build packaging/mcos-build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: seed-map-rpm
@@ -64,6 +66,10 @@ jobs:
           su builder -c "cd /tmp/pkg && SEEDMAP_SRC='$PWD' makepkg --nodeps --noconfirm"
           mkdir -p out && cp /tmp/pkg/*.pkg.tar.zst out/
           ls -l out
+      - name: The store's "Build from source" works
+        run: |
+          cp -r "$PWD" /tmp/src && chown -R builder /tmp/src
+          su builder -c "cd /tmp/src && MCOS_SYSTEM=pacman MCOS_VERSION=0.0.1 MCOS_OUT=/tmp/src/o packaging/mcos-build.sh"
       - uses: actions/upload-artifact@v4
         with:
           name: seed-map-arch
@@ -79,6 +85,8 @@ jobs:
           packaging/debian/build-deb.sh "$version"
           dpkg-deb -I out/*.deb
           dpkg-deb -c out/*.deb
+      - name: The store's "Build from source" works
+        run: MCOS_SYSTEM=deb MCOS_VERSION=0.0.1 MCOS_OUT=/tmp/src-build packaging/mcos-build.sh
       - name: Install it and open it
         run: |
           sudo apt-get update -q
