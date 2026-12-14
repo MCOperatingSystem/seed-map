@@ -410,8 +410,12 @@ static int spot_step(int r)
 // for a spot in dimension dim that is within `area` blocks of 0,0 (or of the spawn
 // when there is a spawn condition) and meets every condition. Each match writes
 // seed to seeds[] and spot x,z + spawn x,z to info[4*i..]. Returns the matches.
+// Stops as soon as *stop is set (also in the middle of a seed). Adds 1 to *done for
+// each seed checked, and keeps *part at how much of the current seed's area has been
+// looked at, in thousandths, so a slow seed still shows progress.
 int sm_search(int mc, int large, int dim, const Cond *conds, int n, int area, int random,
-              uint64_t *state, int tries, uint64_t *seeds, int *info, int max)
+              uint64_t *state, int tries, uint64_t *seeds, int *info, int max,
+              const volatile int *stop, volatile int *done, volatile int *part)
 {
     if (!tf)
         tf = calloc(1, sizeof(Finder));
@@ -439,8 +443,9 @@ int sm_search(int mc, int large, int dim, const Cond *conds, int n, int area, in
 
     int found = 0;
     Pos inst[MAXI];
-    for (int t = 0; t < tries && found < max; t++)
+    for (int t = 0; t < tries && found < max && !*stop; t++, (*done)++)
     {
+        *part = 0;
         uint64_t seed = random ? splitmix(state) : (*state)++;
         f->seed = seed;
         f->sn_ready = 0;
@@ -472,8 +477,9 @@ int sm_search(int mc, int large, int dim, const Cond *conds, int n, int area, in
         if (anchor)
         {
             int ni = list_structures(f, anchor->id, ax, az, ar + anchor->dist, 1, inst, MAXI);
-            for (int j = 0; j < ni && !hit; j++)
+            for (int j = 0; j < ni && !hit && !*stop; j++)
             {
+                *part = 1000 * j / ni;
                 int r = anchor->dist, s = spot_step(r);
                 for (int dz = -r; dz <= r && !hit; dz += r ? s : 1)
                     for (int dx = -r; dx <= r && !hit; dx += r ? s : 1)
@@ -495,13 +501,17 @@ int sm_search(int mc, int large, int dim, const Cond *conds, int n, int area, in
         else
         {
             // no structure: try spots from the middle of the area outwards
+            // at most about 250 rings, so a huge area still takes seconds, not minutes
             int s = spot_step(ar);
             if (s > 32)
                 s = 32;
+            if (s < ar / 250)
+                s = ar / 250;
             int rings = ar / s;
-            for (int k = 0; k <= rings && !hit; k++)
+            for (int k = 0; k <= rings && !hit && !*stop; k++)
                 for (int i = -k; i <= k && !hit; i++)
                 {
+                    *part = (int) (1000.0 * k * k / ((double) rings * rings + 1));
                     int pts[4][2] = {{i, -k}, {i, k}, {-k, i}, {k, i}};
                     for (int q = 0; q < (k == 0 ? 1 : 4) && !hit; q++)
                     {
@@ -519,7 +529,7 @@ int sm_search(int mc, int large, int dim, const Cond *conds, int n, int area, in
                     }
                 }
         }
-        if (!hit)
+        if (!hit || *stop)
             continue;
         if (!spawncond)
         {

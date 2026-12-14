@@ -34,7 +34,8 @@ class Cond(ctypes.Structure):
 core.lib.sm_search.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
                                ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                ctypes.POINTER(ctypes.c_uint64), ctypes.c_int, ctypes.c_void_p,
-                               ctypes.c_void_p, ctypes.c_int]
+                               ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+                               ctypes.c_void_p]
 core.lib.sm_biome_ids.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
 
 
@@ -68,20 +69,32 @@ class Search(QObject):
         self.area, self.mode, self.start, self.limit = area, mode, start, limit
         self.threads = threads
         self.stop_flag = threading.Event()
-        self.tried = 0
+        self.cstop = ctypes.c_int(0)            # read by the C search, even mid-seed
+        nw = threads if mode != "one" else 1
+        self.done_n = (ctypes.c_int * nw)()      # seeds checked, per worker
+        self.part = (ctypes.c_int * nw)()        # thousandths of the current seed's area
         self.matches = 0
         self.lock = threading.Lock()
         self.next_seq = start
 
+    @property
+    def tried(self):
+        return sum(self.done_n)
+
+    def current_part(self):
+        """How far (0..1) the workers are, on average, through the seeds they are on."""
+        return sum(self.part) / (1000.0 * len(self.part))
+
     def run(self):
         self.workers = [threading.Thread(target=self._work, args=(i,), daemon=True)
-                        for i in range(self.threads if self.mode != "one" else 1)]
+                        for i in range(len(self.done_n))]
         for w in self.workers:
             w.start()
         threading.Thread(target=self._watch, daemon=True).start()
 
     def stop(self):
         self.stop_flag.set()
+        self.cstop.value = 1
 
     def _watch(self):
         for w in self.workers:
@@ -119,9 +132,10 @@ class Search(QObject):
             else:
                 tries = BATCH
             n = core.lib.sm_search(mc, int(large), dim, self.conds, self.n, self.area, rand,
-                                   ctypes.byref(state), tries, seeds, info, BATCH)
+                                   ctypes.byref(state), tries, seeds, info, BATCH,
+                                   ctypes.byref(self.cstop),
+                                   ctypes.byref(self.done_n, 4 * i), ctypes.byref(self.part, 4 * i))
             with self.lock:
-                self.tried += tries
                 for k in range(n):
                     if self.matches >= self.limit:
                         break
@@ -131,7 +145,7 @@ class Search(QObject):
                     self.found.emit(s, info[4 * k], info[4 * k + 1], info[4 * k + 2],
                                     info[4 * k + 3])
                 if self.matches >= self.limit:
-                    self.stop_flag.set()
+                    self.stop()
             try:
                 self.progress.emit(self.tried)
             except RuntimeError:  # the window was closed
@@ -368,6 +382,7 @@ class Finder(QWidget):
         if self.search:
             self.search.stop()
             self.go.setEnabled(False)
+            self.go.setText("Stopping…")
             return
         if not self.check():
             return
@@ -393,8 +408,10 @@ class Finder(QWidget):
             return
         dt = max(0.001, time.time() - self.started)
         t = self.search.tried
-        self.state.setText(f"{t:,} seeds tried, {t / dt:,.0f} a second, "
-                           f"{self.table.rowCount()} found")
+        rate = t / dt
+        speed = f"{rate:,.0f} a second" if rate >= 1 else \
+            f"about {self.search.current_part():.0%} through the current seeds"
+        self.state.setText(f"{t:,} seeds tried, {speed}, {self.table.rowCount()} found")
 
     def finished(self, msg):
         self.show_speed()
