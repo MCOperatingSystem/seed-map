@@ -1,0 +1,109 @@
+# Tests Seed Map and builds it as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and Arch
+# package. Every push to main publishes all three as a new GitHub release
+# (v<VERSION>.<run number>), which is what the MCOS Store installs.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rpm:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: dnf -y install rpm-build rpmdevtools desktop-file-utils gcc make python3 tar
+      - name: Test
+        run: |
+          make
+          python3 -m py_compile src/mcos-seed-map src/seedmap_*.py
+          python3 -m unittest discover -s tests -v
+          make clean
+      - name: Build the .rpm
+        run: |
+          version=$(cat VERSION).${{ github.run_number }}
+          rpmdev-setuptree
+          tar --exclude=./.git --exclude=./out --exclude=./build --transform "s|^\.|mcos-seed-map-$version|" \
+              -czf ~/rpmbuild/SOURCES/mcos-seed-map-$version.tar.gz .
+          rpmbuild -bb --define "app_version $version" packaging/mcos-seed-map.spec
+          mkdir -p out && cp ~/rpmbuild/RPMS/*/*.rpm out/
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seed-map-rpm
+          path: out/*.rpm
+
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Arch package
+        run: |
+          pacman -Syu --noconfirm --needed base-devel
+          version=$(cat VERSION).${{ github.run_number }}
+          useradd -m builder
+          mkdir /tmp/pkg && cp packaging/arch/PKGBUILD /tmp/pkg/
+          sed -i "s/^pkgver=.*/pkgver=$version/" /tmp/pkg/PKGBUILD
+          chown -R builder /tmp/pkg
+          chmod -R a+rX "$PWD"
+          # nodeps: the Python libraries are only needed to run it, not to build it
+          su builder -c "cd /tmp/pkg && SEEDMAP_SRC='$PWD' makepkg --nodeps --noconfirm"
+          mkdir -p out && cp /tmp/pkg/*.pkg.tar.zst out/
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seed-map-arch
+          path: out/*.pkg.tar.zst
+
+  deb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the .deb
+        run: |
+          version=$(cat VERSION).${{ github.run_number }}
+          packaging/debian/build-deb.sh "$version"
+          dpkg-deb -I out/*.deb
+          dpkg-deb -c out/*.deb
+      - name: Install it and open it
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ./out/*.deb xvfb
+          QT_QPA_PLATFORM=offscreen timeout 15 mcos-seed-map 12345 || [ $? = 124 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seed-map-deb
+          path: out/*.deb
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [rpm, arch, deb]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v$(cat VERSION).${{ github.run_number }}
+          ls -l out
+          gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Seed Map $tag" --generate-notes

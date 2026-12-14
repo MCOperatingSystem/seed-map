@@ -1,0 +1,813 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Seed Map for MC OS: biomes, structures and slime chunks of any Minecraft Java
+# Edition seed, worked out on this computer (no internet) with cubiomes.
+
+import math
+import os
+import sys
+import time
+
+sys.path.insert(0, os.environ.get("SEEDMAP_PY", "/usr/share/mcos-seed-map"))
+import seedmap_core as core  # noqa: E402
+import seedmap_worlds as worlds  # noqa: E402
+from seedmap_finder import Finder  # noqa: E402
+
+from PyQt6.QtCore import (  # noqa: E402
+    QObject, QPoint, QPointF, QRectF, QRunnable, QSettings, QSize, Qt, QThreadPool, QTimer,
+    pyqtSignal,
+)
+from PyQt6.QtGui import (  # noqa: E402
+    QAction, QColor, QFont, QGuiApplication, QIcon, QImage, QPainter, QPainterPath, QPen,
+    QPixmap, QPolygonF,
+)
+from PyQt6.QtWidgets import (  # noqa: E402
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+)
+
+APP_NAME = "Seed Map"
+TILE = 256
+MIN_LEVEL, MAX_LEVEL = -3, 9  # blocks per pixel = 2 ** level
+CACHE_TILES = 1500
+SPAWN_KEY, STRONGHOLD_KEY = "spawn", "strongholds"
+SPOT_COLOR = "#ff3b3b"
+
+
+def bpp_of(level):
+    return 2.0 ** level
+
+
+class World:
+    """What is being looked at. Two worlds with equal key() give the same map."""
+
+    def __init__(self, seed=0, mc=0, dim=core.OVERWORLD, large=False, y=63):
+        self.seed, self.mc, self.dim, self.large, self.y = seed, mc, dim, large, y
+
+    def key(self):
+        y = self.y if self.mc >= core.MC_1_18 and self.dim == core.OVERWORLD else 0
+        return (self.seed, self.mc, self.dim, self.large, y)
+
+
+class Signals(QObject):
+    tile = pyqtSignal(object, object)        # key, QImage
+    structs = pyqtSignal(object, object)     # key, [(x, z)]
+    special = pyqtSignal(object, str, object)  # world key, kind, value
+
+
+class Job(QRunnable):
+    def __init__(self, fn, *args):
+        super().__init__()
+        self.fn, self.args = fn, args
+        self.setAutoDelete(True)
+
+    def run(self):
+        try:
+            self.fn(*self.args)
+        except Exception as e:  # keep the map going if one area fails
+            print("seed map job failed:", e, file=sys.stderr)
+
+
+def biome_tile(signals, key, world, level, tx, tz):
+    bpp = bpp_of(level)
+    if bpp <= 1:
+        scale = 1
+    else:
+        scale = max(s for s in (4, 16, 64, 256) if s <= max(bpp, 4))
+    blocks = TILE * bpp
+    cells = max(1, int(blocks / scale))
+    x0 = int(math.floor(tx * blocks / scale))
+    z0 = int(math.floor(tz * blocks / scale))
+    rgb = core.biome_rgb(world.mc, cells, cells, x0, z0, scale, world.dim, world.large,
+                         world.seed, world.y)
+    if rgb is None:
+        img = QImage(TILE, TILE, QImage.Format.Format_RGB888)
+        img.fill(QColor("#202020"))
+    else:
+        img = QImage(rgb, cells, cells, 3 * cells, QImage.Format.Format_RGB888).copy()
+        if cells != TILE:
+            img = img.scaled(TILE, TILE, Qt.AspectRatioMode.IgnoreAspectRatio,
+                             Qt.TransformationMode.FastTransformation)
+    signals.tile.emit(key, img)
+
+
+def struct_cell(signals, key, world, stype, size, cx, cz):
+    x0, z0 = cx * size, cz * size
+    found = core.structures(world.mc, world.large, world.seed, stype, x0, z0, x0 + size,
+                            z0 + size)
+    signals.structs.emit(key, found)
+
+
+def specials(signals, wkey, world):
+    if world.dim != core.OVERWORLD:
+        return
+    signals.special.emit(wkey, SPAWN_KEY, core.spawn(world.mc, world.large, world.seed))
+    signals.special.emit(wkey, STRONGHOLD_KEY,
+                         core.strongholds(world.mc, world.large, world.seed, 128))
+
+
+class MapView(QWidget):
+    hovered = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self.setMinimumSize(400, 300)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.world = World()
+        self.cx, self.cz = 0.0, 0.0
+        self.level = 2
+        self.enabled = set()      # structure ids shown
+        self.show_spawn = True
+        self.show_strongholds = True
+        self.show_slime = False
+        self.show_grid = False
+        self.tiles, self.structs, self.slime = {}, {}, {}
+        self.pending = set()
+        self.special = {}
+        self.marks = []          # [(x, z, label, colour)] drawn last frame, for hover
+        self.spot = None         # (x, z) found by the seed finder
+        self.drag = None
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(max(1, (os.cpu_count() or 2) - 1))
+        self.signals = Signals()
+        self.signals.tile.connect(self._got_tile)
+        self.signals.structs.connect(self._got_structs)
+        self.signals.special.connect(self._got_special)
+        self.repaint_timer = QTimer(self, singleShot=True, interval=30)
+        self.repaint_timer.timeout.connect(self.update)
+        self.font_small = QFont(self.font())
+        self.font_small.setPixelSize(10)
+        self.font_small.setBold(True)
+
+    # --- state -----------------------------------------------------------------------
+    def set_world(self, world):
+        if world.key() == self.world.key():
+            self.world = world
+            return
+        self.world = world
+        self.pool.clear()
+        self.pending.clear()
+        self.tiles.clear()
+        self.structs.clear()
+        self.slime.clear()
+        self.special = {}
+        self.pool.start(Job(specials, self.signals, world.key(), world), 10)
+        self.update()
+
+    def go_to(self, x, z):
+        self.cx, self.cz = float(x), float(z)
+        self.pool.clear()
+        self.pending.clear()
+        self.update()
+
+    def bpp(self):
+        return bpp_of(self.level)
+
+    def to_block(self, p):
+        b = self.bpp()
+        return (self.cx + (p.x() - self.width() / 2) * b,
+                self.cz + (p.y() - self.height() / 2) * b)
+
+    def to_screen(self, x, z):
+        b = self.bpp()
+        return QPointF((x - self.cx) / b + self.width() / 2, (z - self.cz) / b + self.height() / 2)
+
+    def zoom(self, steps, at=None):
+        new = max(MIN_LEVEL, min(MAX_LEVEL, self.level + steps))
+        if new == self.level:
+            return
+        at = at or QPointF(self.width() / 2, self.height() / 2)
+        bx, bz = self.to_block(at)
+        self.level = new
+        b = self.bpp()
+        self.cx = bx - (at.x() - self.width() / 2) * b
+        self.cz = bz - (at.y() - self.height() / 2) * b
+        self.pool.clear()
+        self.pending.clear()
+        self.update()
+
+    # --- results -----------------------------------------------------------------------
+    def _trim(self, cache):
+        if len(cache) > CACHE_TILES:
+            for k in list(cache)[: len(cache) - CACHE_TILES]:
+                del cache[k]
+
+    def _got_tile(self, key, img):
+        self.pending.discard(key)
+        if key[0] != self.world.key():
+            return
+        self.tiles[key] = img
+        self._trim(self.tiles)
+        self.repaint_timer.start()
+
+    def _got_structs(self, key, found):
+        self.pending.discard(key)
+        if key[0] != self.world.key():
+            return
+        self.structs[key] = found
+        self._trim(self.structs)
+        self.repaint_timer.start()
+
+    def _got_special(self, wkey, kind, value):
+        if wkey == self.world.key():
+            self.special[kind] = value
+            self.update()
+
+    # --- drawing -----------------------------------------------------------------------
+    def visible_blocks(self):
+        b = self.bpp()
+        w, h = self.width() * b, self.height() * b
+        return self.cx - w / 2, self.cz - h / 2, self.cx + w / 2, self.cz + h / 2
+
+    def _request(self, key, priority, fn, *args):
+        if key in self.pending:
+            return
+        self.pending.add(key)
+        self.pool.start(Job(fn, self.signals, key, *args), priority)
+
+    def _draw_fallback(self, p, wkey, tx, tz, rect):
+        """Draws a coarser tile that is already made while the right one is being made."""
+        for up in range(1, 4):
+            lv = self.level + up
+            if lv > MAX_LEVEL:
+                return
+            f = 2 ** up
+            ptx, ptz = math.floor(tx / f), math.floor(tz / f)
+            img = self.tiles.get((wkey, lv, ptx, ptz))
+            if img is not None:
+                part = TILE / f
+                src = QRectF((tx - ptx * f) * part, (tz - ptz * f) * part, part, part)
+                p.drawImage(rect, img, src)
+                return
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#1b1b1b"))
+        wkey = self.world.key()
+        b = self.bpp()
+        blocks = TILE * b
+        x0, z0, x1, z1 = self.visible_blocks()
+        tx0, tx1 = math.floor(x0 / blocks), math.floor(x1 / blocks)
+        tz0, tz1 = math.floor(z0 / blocks), math.floor(z1 / blocks)
+        ctx, ctz = self.cx / blocks, self.cz / blocks
+        for tz in range(tz0, tz1 + 1):
+            for tx in range(tx0, tx1 + 1):
+                key = (wkey, self.level, tx, tz)
+                tl = self.to_screen(tx * blocks, tz * blocks)
+                rect = QRectF(round(tl.x()), round(tl.y()), TILE, TILE)
+                img = self.tiles.get(key)
+                if img is None:
+                    self._draw_fallback(p, wkey, tx, tz, rect)
+                    dist = abs(tx + 0.5 - ctx) + abs(tz + 0.5 - ctz)
+                    self._request(key, max(0, 5 - int(dist)), biome_tile, self.world, self.level,
+                                  tx, tz)
+                else:
+                    p.drawImage(rect, img)
+                if self.show_slime and self.world.dim == core.OVERWORLD and b <= 2:
+                    p.drawImage(rect, self._slime_tile(tx, tz, b))
+        if self.show_grid and b <= 1:
+            self._draw_grid(p, x0, z0, x1, z1)
+        self._draw_structures(p, wkey, x0, z0, x1, z1)
+        self._draw_scale(p)
+        p.end()
+
+    def _slime_tile(self, tx, tz, b):
+        key = (self.world.seed, self.level, tx, tz)
+        img = self.slime.get(key)
+        if img is not None:
+            return img
+        chunks = int(TILE * b / 16)
+        cx0, cz0 = tx * chunks, tz * chunks
+        data = core.slime_chunks(self.world.seed, cx0, cz0, chunks, chunks)
+        small = QImage(chunks, chunks, QImage.Format.Format_ARGB32)
+        small.fill(Qt.GlobalColor.transparent)
+        green = QColor(60, 230, 60, 150).rgba()
+        for i, v in enumerate(data):
+            if v:
+                small.setPixel(i % chunks, i // chunks, green)
+        img = small.scaled(TILE, TILE, Qt.AspectRatioMode.IgnoreAspectRatio,
+                           Qt.TransformationMode.FastTransformation)
+        self.slime[key] = img
+        self._trim(self.slime)
+        return img
+
+    def _draw_grid(self, p, x0, z0, x1, z1):
+        p.setPen(QPen(QColor(0, 0, 0, 70), 1))
+        for x in range(math.floor(x0 / 16) * 16, int(x1) + 16, 16):
+            sx = self.to_screen(x, 0).x()
+            p.drawLine(QPointF(sx, 0), QPointF(sx, self.height()))
+        for z in range(math.floor(z0 / 16) * 16, int(z1) + 16, 16):
+            sz = self.to_screen(0, z).y()
+            p.drawLine(QPointF(0, sz), QPointF(self.width(), sz))
+
+    def _draw_structures(self, p, wkey, x0, z0, x1, z1):
+        b = self.bpp()
+        marks = []
+        cx, cz = self.cx, self.cz
+        for stype, name, label, colour, dim, maxbpp in core.STRUCTURES:
+            if dim != self.world.dim or stype not in self.enabled or b > maxbpp:
+                continue
+            if not core.structure_in_version(stype, self.world.mc):
+                continue
+            size = 512 * maxbpp
+            for cz_ in range(math.floor(z0 / size), math.floor(z1 / size) + 1):
+                for cx_ in range(math.floor(x0 / size), math.floor(x1 / size) + 1):
+                    key = (wkey, stype, cx_, cz_)
+                    found = self.structs.get(key)
+                    if found is None:
+                        d = math.hypot((cx_ + 0.5) * size - cx, (cz_ + 0.5) * size - cz) / size
+                        self._request(key, max(0, 4 - int(d)), struct_cell, self.world, stype,
+                                      size, cx_, cz_)
+                        continue
+                    for x, z in found:
+                        if x0 - 16 * b <= x <= x1 + 16 * b and z0 - 16 * b <= z <= z1 + 16 * b:
+                            marks.append((x, z, name, label, colour, "circle"))
+        if self.world.dim == core.OVERWORLD:
+            if self.show_strongholds:
+                for x, z in self.special.get(STRONGHOLD_KEY, []):
+                    marks.append((x, z, "Stronghold", "SH", core.STRONGHOLD_COLOR, "square"))
+            if self.show_spawn and SPAWN_KEY in self.special:
+                x, z = self.special[SPAWN_KEY]
+                marks.append((x, z, "World spawn", "S", core.SPAWN_COLOR, "diamond"))
+        if self.spot:
+            x, z = self.spot
+            marks.append((x, z, "Your spot", "!", SPOT_COLOR, "diamond"))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setFont(self.font_small)
+        r = 9 if b <= 8 else 7
+        for x, z, _name, label, colour, shape in marks:
+            c = self.to_screen(x + 8 if shape != "diamond" else x, z + 8 if shape != "diamond" else z)
+            col = QColor(colour)
+            p.setPen(QPen(QColor(0, 0, 0, 200), 1.5))
+            p.setBrush(col)
+            if shape == "circle":
+                p.drawEllipse(c, r, r)
+            elif shape == "square":
+                p.drawRect(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r))
+            else:
+                p.drawPolygon(QPolygonF([QPointF(c.x(), c.y() - r - 3), QPointF(c.x() + r + 3, c.y()),
+                                         QPointF(c.x(), c.y() + r + 3), QPointF(c.x() - r - 3, c.y())]))
+            light = col.lightness() > 140
+            p.setPen(QColor("black") if light else QColor("white"))
+            if r >= 9 or len(label) == 1:
+                p.drawText(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r),
+                           Qt.AlignmentFlag.AlignCenter, label)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        self.marks = marks
+
+    def _draw_scale(self, p):
+        b = self.bpp()
+        nice = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]
+        length = next((n for n in nice if n / b >= 80), nice[-1])
+        px = length / b
+        x, y = 14, self.height() - 18
+        p.setPen(QPen(QColor("white"), 2))
+        p.drawLine(QPointF(x, y), QPointF(x + px, y))
+        p.drawLine(QPointF(x, y - 4), QPointF(x, y + 4))
+        p.drawLine(QPointF(x + px, y - 4), QPointF(x + px, y + 4))
+        text = f"{length:,} blocks"
+        p.setPen(QColor("black"))
+        p.drawText(QPointF(x + 1, y - 7), text)
+        p.setPen(QColor("white"))
+        p.drawText(QPointF(x, y - 8), text)
+
+    # --- mouse -------------------------------------------------------------------------
+    def mark_at(self, pos):
+        best, bd = None, 14.0
+        for m in self.marks:
+            x, z = m[0], m[1]
+            c = self.to_screen(x + 8 if m[5] != "diamond" else x, z + 8 if m[5] != "diamond" else z)
+            d = math.hypot(c.x() - pos.x(), c.y() - pos.y())
+            if d < bd:
+                best, bd = m, d
+        return best
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.drag = (e.position(), self.cx, self.cz)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.drag = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def mouseMoveEvent(self, e):
+        if self.drag:
+            start, cx, cz = self.drag
+            b = self.bpp()
+            self.cx = cx - (e.position().x() - start.x()) * b
+            self.cz = cz - (e.position().y() - start.y()) * b
+            self.update()
+        self._hover(e.position())
+
+    def _hover(self, pos):
+        x, z = self.to_block(pos)
+        xi, zi = math.floor(x), math.floor(z)
+        w = self.world
+        y = w.y if w.mc >= core.MC_1_18 else 63
+        biome = core.biome_name(w.mc, core.biome_at(w.mc, w.dim, w.large, w.seed, xi, y, zi))
+        text = f"X {xi}   Z {zi}   Chunk {xi >> 4}, {zi >> 4}   {biome}"
+        if self.show_slime and w.dim == core.OVERWORLD:
+            if core.slime_chunks(w.seed, xi >> 4, zi >> 4, 1, 1)[0]:
+                text += "   Slime chunk"
+        m = self.mark_at(pos)
+        if m:
+            text = f"{m[2]} at X {m[0]}  Z {m[1]}      " + text
+        self.hovered.emit(text)
+
+    def wheelEvent(self, e):
+        steps = 1 if e.angleDelta().y() < 0 else -1
+        self.zoom(steps, e.position())
+
+    def mouseDoubleClickEvent(self, e):
+        self.zoom(-1, e.position())
+
+    def contextMenuEvent(self, e):
+        pos = QPointF(e.pos())
+        m = self.mark_at(pos)
+        if m:
+            x, z = m[0], m[1]
+        else:
+            x, z = (math.floor(v) for v in self.to_block(pos))
+        menu = QMenu(self)
+        clip = QGuiApplication.clipboard()
+        menu.addAction(f"Copy coordinates ({x}, {z})", lambda: clip.setText(f"{x} {z}"))
+        menu.addAction("Copy teleport command", lambda: clip.setText(f"/tp @s {x} ~ {z}"))
+        menu.addAction("Center here", lambda: self.go_to(x, z))
+        menu.exec(e.globalPos())
+
+    def keyPressEvent(self, e):
+        step = 64 * self.bpp()
+        k = e.key()
+        moves = {Qt.Key.Key_Left: (-step, 0), Qt.Key.Key_A: (-step, 0),
+                 Qt.Key.Key_Right: (step, 0), Qt.Key.Key_D: (step, 0),
+                 Qt.Key.Key_Up: (0, -step), Qt.Key.Key_W: (0, -step),
+                 Qt.Key.Key_Down: (0, step), Qt.Key.Key_S: (0, step)}
+        if k in moves:
+            dx, dz = moves[k]
+            self.cx += dx
+            self.cz += dz
+            self.update()
+        elif k in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self.zoom(-1)
+        elif k == Qt.Key.Key_Minus:
+            self.zoom(1)
+        else:
+            super().keyPressEvent(e)
+
+    def leaveEvent(self, _):
+        self.hovered.emit("")
+
+
+def swatch(colour, shape="circle"):
+    pm = QPixmap(16, 16)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor(0, 0, 0, 200), 1))
+    p.setBrush(QColor(colour))
+    if shape == "square":
+        p.drawRect(2, 2, 12, 12)
+    elif shape == "diamond":
+        p.drawPolygon(QPolygonF([QPointF(8, 1), QPointF(15, 8), QPointF(8, 15), QPointF(1, 8)]))
+    else:
+        p.drawEllipse(2, 2, 12, 12)
+    p.end()
+    return QIcon(pm)
+
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(QIcon.fromTheme("applications-games"))
+        self.settings = QSettings("MCOS", "seed-map")
+        self.map = MapView()
+        self.status = QLabel()
+        self.statusBar().addWidget(self.status, 1)
+        self.map.hovered.connect(self.status.setText)
+
+        side = QWidget()
+        lay = QVBoxLayout(side)
+
+        box = QGroupBox("World")
+        form = QFormLayout(box)
+        self.seed = QLineEdit()
+        self.seed.setPlaceholderText("Number or text")
+        self.seed.returnPressed.connect(self.apply)
+        rnd = QPushButton("Random")
+        rnd.clicked.connect(self.random_seed)
+        row = QHBoxLayout()
+        row.addWidget(self.seed, 1)
+        row.addWidget(rnd)
+        form.addRow("Seed", row)
+        self.mine = QComboBox()
+        self.mine.activated.connect(self.pick_world)
+        form.addRow("My worlds", self.mine)
+        self.version = QComboBox()
+        for label, mc in core.versions():
+            self.version.addItem(label, mc)
+        self.version.currentIndexChanged.connect(self.apply)
+        form.addRow("Version", self.version)
+        self.dim = QComboBox()
+        for label, d in core.DIMENSIONS:
+            self.dim.addItem(label, d)
+        self.dim.currentIndexChanged.connect(self.apply)
+        form.addRow("Dimension", self.dim)
+        self.large = QCheckBox("Large biomes")
+        self.large.toggled.connect(self.apply)
+        form.addRow("", self.large)
+        self.ylevel = QSpinBox()
+        self.ylevel.setRange(-64, 320)
+        self.ylevel.setValue(63)
+        self.ylevel.setToolTip("Since 1.18 biomes change with height (caves are biomes too).")
+        self.ylevel.valueChanged.connect(lambda _: self.y_timer.start())
+        self.y_timer = QTimer(self, singleShot=True, interval=350)
+        self.y_timer.timeout.connect(self.apply)
+        form.addRow("Height (Y)", self.ylevel)
+        lay.addWidget(box)
+
+        box = QGroupBox("Go to")
+        grid = QGridLayout(box)
+        self.gx, self.gz = QLineEdit("0"), QLineEdit("0")
+        for w in (self.gx, self.gz):
+            w.returnPressed.connect(self.go)
+        grid.addWidget(QLabel("X"), 0, 0)
+        grid.addWidget(self.gx, 0, 1)
+        grid.addWidget(QLabel("Z"), 0, 2)
+        grid.addWidget(self.gz, 0, 3)
+        go = QPushButton("Go")
+        go.clicked.connect(self.go)
+        grid.addWidget(go, 0, 4)
+        spawn_btn = QPushButton("Spawn")
+        spawn_btn.clicked.connect(self.go_spawn)
+        grid.addWidget(spawn_btn, 1, 0, 1, 5)
+        lay.addWidget(box)
+
+        box = QGroupBox("Show")
+        self.show_lay = QVBoxLayout(box)
+        self.checks = {}
+        lay.addWidget(box)
+        lay.addStretch(1)
+        to3d = QPushButton("See this place in 3D")
+        to3d.clicked.connect(lambda: (self.tabs.setCurrentWidget(self.page3d), self.show_3d()))
+        lay.addWidget(to3d)
+        save = QPushButton("Save map as picture…")
+        save.clicked.connect(self.save_picture)
+        lay.addWidget(save)
+        help_ = QLabel("Drag to move, scroll to zoom, right-click to copy coordinates. "
+                       "Hold the mouse over a place to see its biome.")
+        help_.setWordWrap(True)
+        help_.setStyleSheet("color: gray;")
+        lay.addWidget(help_)
+
+        scroll = QScrollArea()
+        scroll.setWidget(side)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setFixedWidth(330)
+        map_page = QWidget()
+        h = QHBoxLayout(map_page)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(scroll)
+        h.addWidget(self.map, 1)
+
+        self.finder = Finder()
+        self.finder.open_seed.connect(self.open_found)
+        self.view3d = None
+        self.page3d = QWidget()
+        v = QVBoxLayout(self.page3d)
+        row = QHBoxLayout()
+        self.size3d = QComboBox()
+        for n in (512, 1024, 2048):
+            self.size3d.addItem(f"{n} x {n} blocks", n)
+        self.size3d.setCurrentIndex(1)
+        load3d = QPushButton("Show the map's centre in 3D")
+        load3d.clicked.connect(self.show_3d)
+        row.addWidget(load3d)
+        row.addWidget(self.size3d)
+        self.label3d = QLabel("Heights are worked out 4 blocks at a time, so this shows the "
+                              "shape of the land, not single blocks.")
+        self.label3d.setWordWrap(True)
+        row.addWidget(self.label3d, 1)
+        v.addLayout(row)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.finder, "Find seeds")
+        self.tabs.addTab(map_page, "Map")
+        self.tabs.addTab(self.page3d, "3D")
+        self.tabs.currentChanged.connect(self.tab_changed)
+        self.setCentralWidget(self.tabs)
+
+        self.load_settings()
+        self.refresh_worlds()
+        self.build_checks()
+        self.apply()
+        self.resize(1280, 800)
+
+    # --- settings ----------------------------------------------------------------------
+    def load_settings(self):
+        s = self.settings
+        self.seed.setText(s.value("seed", "", str) or str(core.parse_seed("")))
+        self.version.setCurrentIndex(min(int(s.value("version", 0)), self.version.count() - 1))
+        self.dim.setCurrentIndex(int(s.value("dim", 0)))
+        self.large.setChecked(s.value("large", False, bool))
+        self.ylevel.setValue(int(s.value("y", 63)))
+        on = s.value("shown", None)
+        self.shown = set(on.split(",")) if isinstance(on, str) and on else None
+        self.map.level = int(s.value("level", 2))
+
+    def save_settings(self):
+        s = self.settings
+        s.setValue("seed", self.seed.text())
+        s.setValue("version", self.version.currentIndex())
+        s.setValue("dim", self.dim.currentIndex())
+        s.setValue("large", self.large.isChecked())
+        s.setValue("y", self.ylevel.value())
+        s.setValue("level", self.map.level)
+        s.setValue("shown", ",".join(k for k, c in self.checks.items() if c.isChecked()))
+
+    def closeEvent(self, e):
+        self.save_settings()
+        if self.finder.search:
+            self.finder.search.stop()
+        self.map.pool.clear()
+        super().closeEvent(e)
+
+    # --- worlds ------------------------------------------------------------------------
+    def refresh_worlds(self):
+        self.found = worlds.find_worlds()
+        self.mine.clear()
+        self.mine.addItem("Pick one of your worlds…")
+        for w in self.found:
+            ver = f" ({w['version']})" if w["version"] else ""
+            self.mine.addItem(f"{w['name']}{ver}")
+        self.mine.addItem("Open a level.dat file…")
+
+    def pick_world(self, i):
+        if i == 0:
+            return
+        if i == self.mine.count() - 1:
+            path, _ = QFileDialog.getOpenFileName(self, "Open level.dat", os.path.expanduser("~"),
+                                                  "Minecraft world (level.dat)")
+            self.mine.setCurrentIndex(0)
+            if not path:
+                return
+            try:
+                w = worlds.read_level(path)
+            except Exception as e:
+                QMessageBox.warning(self, APP_NAME, f"Could not read that world:\n{e}")
+                return
+        else:
+            w = self.found[i - 1]
+        self.seed.setText(str(w["seed"]))
+        self.large.blockSignals(True)
+        self.large.setChecked(w["large"])
+        self.large.blockSignals(False)
+        self.version.blockSignals(True)
+        self.version.setCurrentIndex(core.version_index(w["version"]))
+        self.version.blockSignals(False)
+        self.apply()
+
+    # --- actions -----------------------------------------------------------------------
+    def build_checks(self):
+        prev = self.shown
+        default_on = {"5", "9", "8", "13", "18", "19", "20", SPAWN_KEY, STRONGHOLD_KEY}
+        for stype, name, _label, colour, dim, _z in core.STRUCTURES:
+            key = str(stype)
+            c = QCheckBox(name)
+            c.setIcon(swatch(colour))
+            c.setChecked(key in (prev if prev is not None else default_on))
+            c.toggled.connect(self.apply)
+            c.dim, c.stype = dim, stype
+            self.checks[key] = c
+            self.show_lay.addWidget(c)
+        for key, name, colour, shape in ((STRONGHOLD_KEY, "Strongholds", core.STRONGHOLD_COLOR, "square"),
+                                         (SPAWN_KEY, "World spawn", core.SPAWN_COLOR, "diamond")):
+            c = QCheckBox(name)
+            c.setIcon(swatch(colour, shape))
+            c.setChecked(key in (prev if prev is not None else default_on))
+            c.toggled.connect(self.apply)
+            c.dim, c.stype = core.OVERWORLD, None
+            self.checks[key] = c
+            self.show_lay.addWidget(c)
+        c = QCheckBox("Slime chunks (zoom in)")
+        c.setIcon(swatch("#3ce63c", "square"))
+        c.setChecked("slime" in (prev or set()))
+        c.toggled.connect(self.apply)
+        c.dim, c.stype = core.OVERWORLD, None
+        self.checks["slime"] = c
+        self.show_lay.addWidget(c)
+        c = QCheckBox("Chunk lines (zoom in)")
+        c.setChecked("grid" in (prev or set()))
+        c.toggled.connect(self.apply)
+        c.dim, c.stype = None, None
+        self.checks["grid"] = c
+        self.show_lay.addWidget(c)
+
+    def current_world(self):
+        return World(core.parse_seed(self.seed.text()) if self.seed.text().strip() else 0,
+                     self.version.currentData(), self.dim.currentData(), self.large.isChecked(),
+                     self.ylevel.value())
+
+    def apply(self):
+        if not self.checks:
+            return
+        if not self.seed.text().strip():
+            self.seed.setText(str(core.parse_seed("")))
+        w = self.current_world()
+        self.ylevel.setEnabled(w.mc >= core.MC_1_18 and w.dim == core.OVERWORLD)
+        self.large.setEnabled(w.dim == core.OVERWORLD)
+        for c in self.checks.values():
+            ok = c.dim is None or c.dim == w.dim
+            if ok and c.stype is not None:
+                ok = core.structure_in_version(c.stype, w.mc)
+            c.setVisible(ok)
+        m = self.map
+        m.enabled = {c.stype for c in self.checks.values()
+                     if c.stype is not None and c.isChecked()}
+        m.show_spawn = self.checks[SPAWN_KEY].isChecked()
+        m.show_strongholds = self.checks[STRONGHOLD_KEY].isChecked()
+        m.show_slime = self.checks["slime"].isChecked()
+        m.show_grid = self.checks["grid"].isChecked()
+        m.set_world(w)
+        m.update()
+        self.save_settings()
+
+    def random_seed(self):
+        self.seed.setText(str(core.parse_seed("")))
+        self.apply()
+
+    def go(self):
+        try:
+            x, z = int(float(self.gx.text())), int(float(self.gz.text()))
+        except ValueError:
+            return
+        self.map.go_to(x, z)
+
+    def go_spawn(self):
+        x, z = self.map.special.get(SPAWN_KEY, (0, 0))
+        self.map.go_to(x, z)
+
+    def open_found(self, seed, x, z):
+        f = self.finder
+        for box, value in ((self.version, f.version_box.currentIndex()),
+                           (self.dim, f.dim_box.currentIndex())):
+            box.blockSignals(True)
+            box.setCurrentIndex(value)
+            box.blockSignals(False)
+        self.large.blockSignals(True)
+        self.large.setChecked(f.large_box.isChecked())
+        self.large.blockSignals(False)
+        self.seed.setText(str(seed))
+        self.map.spot = (x, z)
+        self.apply()
+        self.map.level = min(self.map.level, 1)
+        self.map.go_to(x, z)
+        self.tabs.setCurrentIndex(1)
+
+    def tab_changed(self, i):
+        if self.tabs.widget(i) is self.page3d and self.view3d is None:
+            self.show_3d()
+
+    def show_3d(self):
+        if self.view3d is None:
+            try:
+                from seedmap_3d import View3D
+            except ImportError as e:
+                self.label3d.setText(f"3D needs PyOpenGL and NumPy ({e}).")
+                return
+            self.view3d = View3D()
+            self.view3d.status.connect(self.label3d.setText)
+            self.page3d.layout().addWidget(self.view3d, 1)
+        m = self.map
+        size = self.size3d.currentData()
+        x0, z0 = m.cx - size / 2, m.cz - size / 2
+        marks = [(mk[0], mk[1], mk[4]) for mk in m.marks
+                 if x0 <= mk[0] < x0 + size and z0 <= mk[1] < z0 + size]
+        self.view3d.set_scene(m.world, m.cx, m.cz, size, marks)
+
+    def save_picture(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Save map", os.path.expanduser(
+            f"~/Pictures/seed-{self.map.world.seed}.png"), "PNG picture (*.png)")
+        if path:
+            self.map.grab().save(path, "PNG")
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setDesktopFileName("mcos-seed-map")
+    win = Window()
+    if len(sys.argv) > 1:
+        win.seed.setText(sys.argv[1])
+        win.apply()
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
