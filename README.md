@@ -47,6 +47,11 @@ and structures.
 From the MCOS Store, or download the package for your system from the latest
 release: `.pkg.tar.zst` (Arch, MC OS), `.rpm` (Fedora) or `.deb` (Debian, Ubuntu).
 
+## Build from source
+
+The MCOS Store's advanced mode can build the newest code before it is released:
+`mcos-build.json` lists what it needs and `packaging/mcos-build.sh` builds the package.
+
 ## Develop
 
     make                                    # builds build/libmcos-seedmap.so

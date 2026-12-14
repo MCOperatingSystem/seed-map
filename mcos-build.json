@@ -1,0 +1,8 @@
+{
+  "deps": {
+    "pacman": ["gcc", "make"],
+    "rpm": ["gcc", "make", "desktop-file-utils", "tar"],
+    "deb": ["gcc", "make"]
+  },
+  "build": "packaging/mcos-build.sh"
+}
