@@ -553,9 +553,6 @@ class Window(QMainWindow):
         self.checks = {}
         lay.addWidget(box)
         lay.addStretch(1)
-        to3d = QPushButton("See this place in 3D")
-        to3d.clicked.connect(lambda: (self.tabs.setCurrentWidget(self.page3d), self.show_3d()))
-        lay.addWidget(to3d)
         save = QPushButton("Save map as picture…")
         save.clicked.connect(self.save_picture)
         lay.addWidget(save)
@@ -578,28 +575,9 @@ class Window(QMainWindow):
 
         self.finder = Finder()
         self.finder.open_seed.connect(self.open_found)
-        self.view3d = None
-        self.page3d = QWidget()
-        v = QVBoxLayout(self.page3d)
-        row = QHBoxLayout()
-        self.size3d = QComboBox()
-        for n in (512, 1024, 2048):
-            self.size3d.addItem(f"{n} x {n} blocks", n)
-        self.size3d.setCurrentIndex(1)
-        load3d = QPushButton("Show the map's centre in 3D")
-        load3d.clicked.connect(self.show_3d)
-        row.addWidget(load3d)
-        row.addWidget(self.size3d)
-        self.label3d = QLabel("Heights are worked out 4 blocks at a time, so this shows the "
-                              "shape of the land, not single blocks.")
-        self.label3d.setWordWrap(True)
-        row.addWidget(self.label3d, 1)
-        v.addLayout(row)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.finder, "Find seeds")
         self.tabs.addTab(map_page, "Map")
-        self.tabs.addTab(self.page3d, "3D")
-        self.tabs.currentChanged.connect(self.tab_changed)
         self.setCentralWidget(self.tabs)
 
         self.load_settings()
@@ -768,23 +746,6 @@ class Window(QMainWindow):
         self.map.level = min(self.map.level, 1)
         self.map.go_to(x, z)
         self.tabs.setCurrentIndex(1)
-
-    def tab_changed(self, i):
-        if self.tabs.widget(i) is self.page3d and self.view3d is None:
-            self.show_3d()
-
-    def show_3d(self):
-        if self.view3d is None:
-            from seedmap_3d import View3D
-            self.view3d = View3D()
-            self.view3d.status.connect(self.label3d.setText)
-            self.page3d.layout().addWidget(self.view3d, 1)
-        m = self.map
-        size = self.size3d.currentData()
-        x0, z0 = m.cx - size / 2, m.cz - size / 2
-        marks = [(mk[0], mk[1], mk[4], mk[3]) for mk in m.marks
-                 if x0 <= mk[0] < x0 + size and z0 <= mk[1] < z0 + size]
-        self.view3d.set_scene(m.world, m.cx, m.cz, size, marks)
 
     def save_picture(self):
         path, _ = QFileDialog.getSaveFileName(self, "Save map", os.path.expanduser(

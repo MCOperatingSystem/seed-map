@@ -18,11 +18,11 @@ Depends: libc6, python3, python3-pyqt6
 Section: games
 Priority: optional
 Homepage: https://github.com/MCOperatingSystem/seed-map
-Description: Find Minecraft seeds with the spot you want, and map them in 2D and 3D
+Description: Find Minecraft seeds with the spot you want, and see them on a map
  Describe one spot (in a mushroom island, a jungle within 300 blocks, spawn
  within 500, a stronghold right below...) and Seed Map searches seeds for one
  that has it. Then see any seed on an offline map with biomes, structures and
- slime chunks, or look at the land in 3D.
+ slime chunks.
 CONTROL
 mkdir -p out
 dpkg-deb --root-owner-group --build "$root" "out/mcos-seed-map_${version}-1_${arch}.deb"

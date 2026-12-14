@@ -84,18 +84,6 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q ./out/*.deb xvfb
           QT_QPA_PLATFORM=offscreen timeout 15 mcos-seed-map 12345 || [ $? = 124 ]
-      - name: Open the 3D view (X11, and X11 inside a Wayland session)
-        run: |
-          xvfb-run -a python3 tests/smoke_3d.py
-          XDG_SESSION_TYPE=wayland xvfb-run -a python3 tests/smoke_3d.py
-      - name: Open the 3D view on Wayland
-        run: |
-          sudo apt-get install -y -q weston qt6-wayland
-          export XDG_RUNTIME_DIR=$(mktemp -d)
-          weston --backend=headless --renderer=gl --socket=wl-ci --width=1280 --height=800 &
-          sleep 3
-          WAYLAND_DISPLAY=wl-ci QT_QPA_PLATFORM=wayland XDG_SESSION_TYPE=wayland python3 tests/smoke_3d.py
-          kill %1
       - uses: actions/upload-artifact@v4
         with:
           name: seed-map-deb
