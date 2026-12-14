@@ -40,7 +40,8 @@ exists).
 ## 3D
 
 The land around the map's centre in 3D, coloured by biome, with water at sea level and
-pillars on structures. Drag to turn, right-drag or W A S D to move, scroll to zoom.
+markers on structures. It is drawn by Seed Map itself, so it works with any graphics
+driver. Drag to turn, right-drag or W A S D to move, scroll to zoom.
 Heights are worked out 4 blocks at a time, so it shows the shape of the land rather
 than single blocks. Works for the Overworld and The End.
 
@@ -60,7 +61,7 @@ release: `.pkg.tar.zst` (Arch, MC OS), `.rpm` (Fedora) or `.deb` (Debian, Ubuntu
     python3 -m unittest discover -s tests   # tests
     src/mcos-seed-map                       # runs it from the checkout
 
-Needs a C compiler, Python 3, PyQt6, PyOpenGL and NumPy. Every push to `main` builds
+Needs a C compiler, Python 3 and PyQt6. Every push to `main` builds
 the packages and publishes them as release `v<VERSION>.<build number>`.
 
 ## Credits

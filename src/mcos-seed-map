@@ -775,18 +775,14 @@ class Window(QMainWindow):
 
     def show_3d(self):
         if self.view3d is None:
-            try:
-                from seedmap_3d import View3D
-            except ImportError as e:
-                self.label3d.setText(f"3D needs PyOpenGL and NumPy ({e}).")
-                return
+            from seedmap_3d import View3D
             self.view3d = View3D()
             self.view3d.status.connect(self.label3d.setText)
             self.page3d.layout().addWidget(self.view3d, 1)
         m = self.map
         size = self.size3d.currentData()
         x0, z0 = m.cx - size / 2, m.cz - size / 2
-        marks = [(mk[0], mk[1], mk[4]) for mk in m.marks
+        marks = [(mk[0], mk[1], mk[4], mk[3]) for mk in m.marks
                  if x0 <= mk[0] < x0 + size and z0 <= mk[1] < z0 + size]
         self.view3d.set_scene(m.world, m.cx, m.cz, size, marks)
 

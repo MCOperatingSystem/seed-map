@@ -1,232 +1,156 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """3D view of a seed: the approximate ground around a spot, coloured by biome, with
-water at sea level and pillars on structures. Heights come from cubiomes, which
-works them out 4 blocks at a time, so it shows the lie of the land, not single blocks."""
+water at sea level and markers on structures. Heights come from cubiomes, which
+works them out 4 blocks at a time, so it shows the lie of the land, not single blocks.
+
+Drawn on the CPU by libmcos-seedmap (sm_render), so it does not depend on the
+computer's OpenGL driver."""
 
 import ctypes
 import math
-import os
-import sys
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QGuiApplication
-from PyQt6.QtOpenGLWidgets import QOpenGLWidget
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen
+from PyQt6.QtWidgets import QSizePolicy, QWidget
 
+import seedmap_core as core
 
-def _match_qt_gl():
-    """PyOpenGL has to talk to the same kind of OpenGL context as Qt (GLX on X11, EGL
-    on Wayland). Left alone it guesses from XDG_SESSION_TYPE, which is wrong when Qt
-    runs on XWayland or uses EGL on X11, and then every GL call fails."""
-    if os.environ.get("PYOPENGL_PLATFORM"):
-        return
-    name = QGuiApplication.platformName() if QGuiApplication.instance() else ""
-    if (name.startswith("wayland") or name.startswith("eglfs")
-            or os.environ.get("QT_XCB_GL_INTEGRATION") == "xcb_egl"):
-        os.environ["PYOPENGL_PLATFORM"] = "egl"
-    elif name == "xcb":
-        os.environ["PYOPENGL_PLATFORM"] = "glx"
-
-
-_match_qt_gl()
-import numpy as np  # noqa: E402
-from OpenGL import GL  # noqa: E402
-
-import seedmap_core as core  # noqa: E402
+lib = core.lib
+_f = ctypes.c_float
+lib.sm_heights.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_int,
+                           ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+lib.sm_prepare_scene.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+lib.sm_render.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, _f, _f, _f, _f, _f, _f,
+                          _f, _f, _f, _f, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
 
 SEA = 63
+CELL = 4
 
 
-def terrain(world, cx, cz, size):
-    """(heights[h][w] float32, rgb[h][w][3] uint8) for size*size blocks around cx, cz."""
-    n = size // 4
-    x0, z0 = (int(cx) - size // 2) >> 2, (int(cz) - size // 2) >> 2
-    ys = (ctypes.c_float * (n * n))()
-    rgb = ctypes.create_string_buffer(n * n * 3)
-    err = core.lib.sm_heights(world.mc, world.dim, int(world.large), core.u64(world.seed),
-                              x0, z0, n, n, ys, rgb)
-    if err:
-        return None
-    h = np.frombuffer(ys, dtype=np.float32).reshape(n, n).copy()
-    c = np.frombuffer(rgb.raw, dtype=np.uint8).reshape(n, n, 3).copy()
-    return h, c, x0 * 4, z0 * 4
-
-
-class View3D(QOpenGLWidget):
+class View3D(QWidget):
     status = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.mesh = None
-        self.water = None
-        self.pillars = []
-        self.yaw, self.pitch, self.distance = 45.0, 35.0, 700.0
-        self.target = np.array([0.0, 70.0, 0.0])
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(400, 300)
+        self.scene = None      # (heights, colours, n, x0, z0)
+        self.marks = []        # (x, ground y, z, QColor, label)
+        self.yaw, self.pitch, self.distance = math.radians(30), 42.0, 700.0
+        self.tx = self.ty = self.tz = 0.0
         self.drag = None
-        self.vscale = 1.0
         self.failed = False
+        self.fast = False      # lower resolution while moving
+        self.sharp = QTimer(self, singleShot=True, interval=200)
+        self.sharp.timeout.connect(self._sharpen)
+        self.font_small = QFont(self.font())
+        self.font_small.setPixelSize(10)
+        self.font_small.setBold(True)
 
     def set_scene(self, world, cx, cz, size, marks):
-        """marks: [(x, z, colour)] structures and spots to stand pillars on."""
-        data = terrain(world, cx, cz, size)
-        if data is None:
-            self.mesh = None
+        """marks: [(x, z, colour, label)] structures and spots to mark."""
+        n = size // CELL
+        x0 = (int(cx) - size // 2) >> 2
+        z0 = (int(cz) - size // 2) >> 2
+        heights = (ctypes.c_float * (n * n))()
+        colours = ctypes.create_string_buffer(n * n * 3)
+        err = lib.sm_heights(world.mc, world.dim, int(world.large), core.u64(world.seed), x0, z0,
+                             n, n, heights, colours)
+        if err:
+            self.scene = None
             self.status.emit("3D needs the Overworld or The End (the Nether has a roof).")
             self.update()
             return
-        h, rgb, x0, z0 = data
-        n = h.shape[0]
         is_end = world.dim == core.END
-        if is_end:
-            h = np.where(h <= 0, np.nan, h)
-        xs = x0 + np.arange(n) * 4 + 2
-        zs = z0 + np.arange(n) * 4 + 2
-        gx, gz = np.meshgrid(xs, zs)
-        hh = np.nan_to_num(h, nan=0.0)
-        # light from the north-west, from the slope of the ground
-        dx = np.gradient(hh, axis=1) / 4.0
-        dz = np.gradient(hh, axis=0) / 4.0
-        nrm = np.stack([-dx, np.ones_like(hh), -dz], axis=-1)
-        nrm /= np.linalg.norm(nrm, axis=-1, keepdims=True)
-        light = np.array([-0.5, 0.8, -0.35])
-        light /= np.linalg.norm(light)
-        shade = np.clip(nrm @ light, 0.25, 1.0) * 0.85 + 0.15
-        col = (rgb.astype(np.float32) / 255.0) * shade[..., None]
-        verts = np.stack([gx, hh, gz], axis=-1).astype(np.float32).reshape(-1, 3)
-        cols = col.astype(np.float32).reshape(-1, 3)
-        idx = np.arange(n * n, dtype=np.uint32).reshape(n, n)
-        a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, :-1], idx[1:, 1:]
-        tris = np.stack([a, c, b, b, c, d], axis=-1).reshape(-1, 3)
-        if is_end:
-            valid = ~np.isnan(h).reshape(-1)
-            tris = tris[valid[tris].all(axis=1)]
-        self.mesh = (verts, cols, tris.astype(np.uint32).reshape(-1))
-        if is_end:
-            self.water = None
-        else:
-            w0, w1 = float(xs[0]), float(xs[-1])
-            v0, v1 = float(zs[0]), float(zs[-1])
-            self.water = np.array([[w0, SEA, v0], [w1, SEA, v0], [w1, SEA, v1], [w0, SEA, v1]],
-                                  dtype=np.float32)
-        self.pillars = []
-        for x, z, colour in marks:
-            i = int((z - z0) // 4)
-            j = int((x - x0) // 4)
-            if 0 <= i < n and 0 <= j < n:
-                base = float(hh[i, j])
-                if is_end and base <= 0:
-                    continue
-                self.pillars.append((x, z, max(base, SEA if not is_end else base), QColor(colour)))
-        mid = float(np.nanmedian(h)) if not np.all(np.isnan(h)) else 64.0
-        self.target = np.array([float(cx), max(mid, SEA), float(cz)])
-        self.distance = size * 0.75
+        lib.sm_prepare_scene(heights, colours, n, int(is_end))
+        self.scene = (heights, colours, n, x0 * CELL, z0 * CELL)
+        ground = sorted(v for v in heights if v > -9999)
+        mid = ground[len(ground) // 2] if ground else 64.0
+        self.marks = []
+        for x, z, colour, label in marks:
+            gy = self.ground_at(x + 8, z + 8)
+            if gy is not None:
+                self.marks.append((x + 8, gy, z + 8, QColor(colour), label))
+        self.tx, self.ty, self.tz = float(cx), max(mid, SEA), float(cz)
+        self.distance = size * 0.6
         self.status.emit(f"{size} x {size} blocks around X {int(cx)}, Z {int(cz)}. "
-                         "Drag to turn, right-drag to move, scroll to zoom, W A S D to move.")
+                         "Drag to turn, right-drag or W A S D to move, scroll to zoom.")
         self.update()
 
-    # --- GL ---------------------------------------------------------------------------
-    def _safe(self, fn, *args):
-        """An error in a GL call must not close the app (PyQt aborts on it)."""
-        if self.failed:
+    def ground_at(self, x, z):
+        heights, _c, n, x0, z0 = self.scene
+        i, j = int((x - x0) // CELL), int((z - z0) // CELL)
+        if 0 <= i < n and 0 <= j < n and heights[j * n + i] > -9999:
+            return heights[j * n + i]
+        return None
+
+    # --- camera -----------------------------------------------------------------------
+    def camera(self, w, h):
+        """Camera position, focal length and horizon row for a w*h picture."""
+        p = math.radians(self.pitch)
+        back = self.distance * math.cos(p)
+        cx = self.tx - math.sin(self.yaw) * back
+        cz = self.tz + math.cos(self.yaw) * back
+        cy = self.ty + self.distance * math.sin(p)
+        focal = w * 0.8
+        # look down at the target: put it in the middle of the picture
+        horizon = h / 2 - (cy - self.ty) / max(back, 1.0) * focal
+        return cx, cy, cz, focal, horizon
+
+    def project(self, x, y, z, w, h):
+        cx, cy, cz, focal, horizon = self.camera(w, h)
+        vx, vz = x - cx, z - cz
+        fwd = vx * math.sin(self.yaw) - vz * math.cos(self.yaw)
+        side = vx * math.cos(self.yaw) + vz * math.sin(self.yaw)
+        if fwd < 1:
+            return None
+        return QPointF(w / 2 + side / fwd * focal, (cy - y) / fwd * focal + horizon)
+
+    # --- drawing ----------------------------------------------------------------------
+    def paintEvent(self, _):
+        p = QPainter(self)
+        W, H = self.width(), self.height()
+        if not self.scene:
+            p.fillRect(self.rect(), QColor("#1b1b1b"))
             return
-        try:
-            fn(*args)
-        except Exception as e:
-            self.failed = True
-            print("Seed Map 3D:", repr(e), file=sys.stderr)
-            self.status.emit(f"3D can't draw on this computer: {e}")
+        k = 2 if self.fast else 1
+        w, h = max(1, W // k), max(1, H // k)
+        heights, colours, n, x0, z0 = self.scene
+        cx, cy, cz, focal, horizon = self.camera(w, h)
+        buf = ctypes.create_string_buffer(w * h * 3)
+        maxdist = max(1500.0, self.distance * 3 + n * CELL)
+        lib.sm_render(heights, colours, n, x0, z0, CELL, cx, cy, cz, self.yaw, horizon, focal,
+                      maxdist, w, h, buf)
+        img = QImage(buf.raw, w, h, 3 * w, QImage.Format.Format_RGB888)
+        p.drawImage(QRectF(0, 0, W, H), img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setFont(self.font_small)
+        for x, gy, z, colour, label in self.marks:
+            base = self.project(x, gy, z, W, H)
+            top = self.project(x, gy + 40, z, W, H)
+            if base is None or top is None:
+                continue
+            p.setPen(QPen(QColor(0, 0, 0, 160), 3))
+            p.drawLine(base, top)
+            p.setPen(QPen(colour, 1.5))
+            p.drawLine(base, top)
+            p.setPen(QPen(QColor(0, 0, 0, 200), 1.5))
+            p.setBrush(colour)
+            p.drawEllipse(top, 9, 9)
+            p.setPen(QColor("black") if colour.lightness() > 140 else QColor("white"))
+            p.drawText(QRectF(top.x() - 9, top.y() - 9, 18, 18), Qt.AlignmentFlag.AlignCenter,
+                       label)
+        p.end()
 
-    def initializeGL(self):
-        self._safe(self._init)
+    def _sharpen(self):
+        self.fast = False
+        self.update()
 
-    def resizeGL(self, w, h):
-        self._safe(GL.glViewport, 0, 0, w, h)
-
-    def paintGL(self):
-        self._safe(self._paint)
-
-    def _init(self):
-        GL.glClearColor(0.53, 0.72, 0.95, 1.0)
-        GL.glEnable(GL.GL_DEPTH_TEST)
-
-    def _projection(self):
-        w, h = max(1, self.width()), max(1, self.height())
-        near, far = 2.0, 20000.0
-        f = 1.0 / math.tan(math.radians(60) / 2)
-        a = w / h
-        return np.array([[f / a, 0, 0, 0], [0, f, 0, 0],
-                         [0, 0, (far + near) / (near - far), 2 * far * near / (near - far)],
-                         [0, 0, -1, 0]], dtype=np.float64)
-
-    def _eye(self):
-        yaw, pitch = math.radians(self.yaw), math.radians(self.pitch)
-        off = np.array([math.cos(pitch) * math.sin(yaw), math.sin(pitch),
-                        math.cos(pitch) * math.cos(yaw)]) * self.distance
-        return self.target + off
-
-    def _view(self):
-        eye = self._eye()
-        fwd = self.target - eye
-        fwd /= np.linalg.norm(fwd)
-        right = np.cross(fwd, [0, 1, 0])
-        right /= np.linalg.norm(right)
-        up = np.cross(right, fwd)
-        m = np.identity(4)
-        m[0, :3], m[1, :3], m[2, :3] = right, up, -fwd
-        m[:3, 3] = -m[:3, :3] @ eye
-        return m
-
-    def _paint(self):
-        GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
-        if self.mesh is None:
-            return
-        GL.glMatrixMode(GL.GL_PROJECTION)
-        GL.glLoadMatrixd(self._projection().T.flatten())
-        GL.glMatrixMode(GL.GL_MODELVIEW)
-        GL.glLoadMatrixd(self._view().T.flatten())
-        GL.glPushMatrix()
-        GL.glScaled(1.0, self.vscale, 1.0)
-        verts, cols, tris = self.mesh
-        if not len(tris):
-            return
-        GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
-        GL.glEnableClientState(GL.GL_COLOR_ARRAY)
-        GL.glVertexPointer(3, GL.GL_FLOAT, 0, verts)
-        GL.glColorPointer(3, GL.GL_FLOAT, 0, cols)
-        GL.glDrawElements(GL.GL_TRIANGLES, len(tris), GL.GL_UNSIGNED_INT, tris)
-        GL.glDisableClientState(GL.GL_COLOR_ARRAY)
-        GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
-        for x, z, base, colour in self.pillars:
-            self._pillar(x, z, base, colour)
-        if self.water is not None:
-            GL.glEnable(GL.GL_BLEND)
-            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-            GL.glDepthMask(GL.GL_FALSE)
-            GL.glColor4f(0.15, 0.35, 0.85, 0.55)
-            GL.glBegin(GL.GL_QUADS)
-            for v in self.water:
-                GL.glVertex3f(*v)
-            GL.glEnd()
-            GL.glDepthMask(GL.GL_TRUE)
-            GL.glDisable(GL.GL_BLEND)
-        GL.glPopMatrix()
-
-    def _pillar(self, x, z, base, colour):
-        r, top = 5.0, base + 60.0
-        cx, cz = x + 8.0, z + 8.0
-        sides = [((-r, -r), (r, -r), 0.9), ((r, -r), (r, r), 0.7), ((r, r), (-r, r), 0.55),
-                 ((-r, r), (-r, -r), 0.75)]
-        GL.glBegin(GL.GL_QUADS)
-        for (ax, az), (bx, bz), k in sides:
-            GL.glColor3f(colour.redF() * k, colour.greenF() * k, colour.blueF() * k)
-            GL.glVertex3f(cx + ax, base, cz + az)
-            GL.glVertex3f(cx + bx, base, cz + bz)
-            GL.glVertex3f(cx + bx, top, cz + bz)
-            GL.glVertex3f(cx + ax, top, cz + az)
-        GL.glColor3f(colour.redF(), colour.greenF(), colour.blueF())
-        for ax, az in ((-r, -r), (r, -r), (r, r), (-r, r)):
-            GL.glVertex3f(cx + ax, top, cz + az)
-        GL.glEnd()
+    def _changed(self):
+        self.fast = True
+        self.sharp.start()
+        self.update()
 
     # --- input ------------------------------------------------------------------------
     def mousePressEvent(self, e):
@@ -243,23 +167,20 @@ class View3D(QOpenGLWidget):
         d = e.position() - last
         self.drag = (e.position(), button)
         if button == Qt.MouseButton.LeftButton:
-            self.yaw -= d.x() * 0.4
-            self.pitch = max(5.0, min(89.0, self.pitch + d.y() * 0.3))
+            self.yaw += math.radians(d.x() * 0.4)
+            self.pitch = max(5.0, min(80.0, self.pitch + d.y() * 0.3))
         else:
-            self._move(-d.x() * self.distance / 600, -d.y() * self.distance / 600)
-        self.update()
+            self._move(-d.x() * self.distance / 600, d.y() * self.distance / 600)
+        self._changed()
 
     def _move(self, right, forward):
-        yaw = math.radians(self.yaw)
-        fx, fz = -math.sin(yaw), -math.cos(yaw)
-        rx, rz = -fz, fx
-        self.target[0] += rx * right + fx * forward
-        self.target[2] += rz * right + fz * forward
+        self.tx += math.cos(self.yaw) * right + math.sin(self.yaw) * forward
+        self.tz += math.sin(self.yaw) * right - math.cos(self.yaw) * forward
 
     def wheelEvent(self, e):
         self.distance *= 0.85 if e.angleDelta().y() > 0 else 1 / 0.85
-        self.distance = max(30.0, min(8000.0, self.distance))
-        self.update()
+        self.distance = max(40.0, min(4000.0, self.distance))
+        self._changed()
 
     def keyPressEvent(self, e):
         step = self.distance / 20
@@ -270,9 +191,9 @@ class View3D(QOpenGLWidget):
         if k in moves:
             self._move(*moves[k])
         elif k == Qt.Key.Key_Q:
-            self.yaw += 5
+            self.yaw -= math.radians(5)
         elif k == Qt.Key.Key_E:
-            self.yaw -= 5
+            self.yaw += math.radians(5)
         else:
             return super().keyPressEvent(e)
-        self.update()
+        self._changed()
