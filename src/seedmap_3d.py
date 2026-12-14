@@ -5,14 +5,33 @@ works them out 4 blocks at a time, so it shows the lie of the land, not single b
 
 import ctypes
 import math
+import os
+import sys
 
-import numpy as np
-from OpenGL import GL
-from PyQt6.QtCore import QPointF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QGuiApplication
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 
-import seedmap_core as core
+
+def _match_qt_gl():
+    """PyOpenGL has to talk to the same kind of OpenGL context as Qt (GLX on X11, EGL
+    on Wayland). Left alone it guesses from XDG_SESSION_TYPE, which is wrong when Qt
+    runs on XWayland or uses EGL on X11, and then every GL call fails."""
+    if os.environ.get("PYOPENGL_PLATFORM"):
+        return
+    name = QGuiApplication.platformName() if QGuiApplication.instance() else ""
+    if (name.startswith("wayland") or name.startswith("eglfs")
+            or os.environ.get("QT_XCB_GL_INTEGRATION") == "xcb_egl"):
+        os.environ["PYOPENGL_PLATFORM"] = "egl"
+    elif name == "xcb":
+        os.environ["PYOPENGL_PLATFORM"] = "glx"
+
+
+_match_qt_gl()
+import numpy as np  # noqa: E402
+from OpenGL import GL  # noqa: E402
+
+import seedmap_core as core  # noqa: E402
 
 SEA = 63
 
@@ -45,6 +64,7 @@ class View3D(QOpenGLWidget):
         self.target = np.array([0.0, 70.0, 0.0])
         self.drag = None
         self.vscale = 1.0
+        self.failed = False
 
     def set_scene(self, world, cx, cz, size, marks):
         """marks: [(x, z, colour)] structures and spots to stand pillars on."""
@@ -105,12 +125,29 @@ class View3D(QOpenGLWidget):
         self.update()
 
     # --- GL ---------------------------------------------------------------------------
+    def _safe(self, fn, *args):
+        """An error in a GL call must not close the app (PyQt aborts on it)."""
+        if self.failed:
+            return
+        try:
+            fn(*args)
+        except Exception as e:
+            self.failed = True
+            print("Seed Map 3D:", repr(e), file=sys.stderr)
+            self.status.emit(f"3D can't draw on this computer: {e}")
+
     def initializeGL(self):
-        GL.glClearColor(0.53, 0.72, 0.95, 1.0)
-        GL.glEnable(GL.GL_DEPTH_TEST)
+        self._safe(self._init)
 
     def resizeGL(self, w, h):
-        GL.glViewport(0, 0, w, h)
+        self._safe(GL.glViewport, 0, 0, w, h)
+
+    def paintGL(self):
+        self._safe(self._paint)
+
+    def _init(self):
+        GL.glClearColor(0.53, 0.72, 0.95, 1.0)
+        GL.glEnable(GL.GL_DEPTH_TEST)
 
     def _projection(self):
         w, h = max(1, self.width()), max(1, self.height())
@@ -139,7 +176,7 @@ class View3D(QOpenGLWidget):
         m[:3, 3] = -m[:3, :3] @ eye
         return m
 
-    def paintGL(self):
+    def _paint(self):
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
         if self.mesh is None:
             return
@@ -150,6 +187,8 @@ class View3D(QOpenGLWidget):
         GL.glPushMatrix()
         GL.glScaled(1.0, self.vscale, 1.0)
         verts, cols, tris = self.mesh
+        if not len(tris):
+            return
         GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
         GL.glEnableClientState(GL.GL_COLOR_ARRAY)
         GL.glVertexPointer(3, GL.GL_FLOAT, 0, verts)
