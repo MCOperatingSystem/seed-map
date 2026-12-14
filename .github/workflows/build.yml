@@ -84,6 +84,10 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q ./out/*.deb xvfb
           QT_QPA_PLATFORM=offscreen timeout 15 mcos-seed-map 12345 || [ $? = 124 ]
+      - name: Open the 3D view (X11, and X11 inside a Wayland session)
+        run: |
+          xvfb-run -a python3 tests/smoke_3d.py
+          XDG_SESSION_TYPE=wayland xvfb-run -a python3 tests/smoke_3d.py
       - uses: actions/upload-artifact@v4
         with:
           name: seed-map-deb
