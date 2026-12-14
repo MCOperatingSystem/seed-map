@@ -797,7 +797,23 @@ class Window(QMainWindow):
             self.map.grab().save(path, "PNG")
 
 
+def report_error(kind, value, tb):
+    """PyQt closes the app on any Python error in a callback: show it instead."""
+    import traceback
+    text = "".join(traceback.format_exception(kind, value, tb))
+    print(text, file=sys.stderr)
+    if QApplication.instance():
+        box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME,
+                          "Something went wrong. Seed Map keeps running; the details below "
+                          "help fix it.")
+        box.setDetailedText(text)
+        box.exec()
+
+
 def main():
+    import faulthandler
+    faulthandler.enable()  # prints where it was if the graphics driver crashes
+    sys.excepthook = report_error
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName("mcos-seed-map")
