@@ -1,0 +1,24 @@
+# Arch package of Seed Map.
+# Built by .github/workflows/build.yml from the repository's files (SEEDMAP_SRC).
+pkgname=mcos-seed-map
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Find Minecraft seeds with the spot you want, and map them in 2D and 3D"
+arch=(x86_64)
+url="https://github.com/MCOperatingSystem/seed-map"
+license=(GPL-3.0-or-later MIT)
+depends=(glibc python python-pyqt6 python-opengl python-numpy)
+makedepends=(gcc make)
+options=(!debug)
+
+build() {
+    cp -r "${SEEDMAP_SRC:-$startdir/../..}" "$srcdir/seed-map"
+    cd "$srcdir/seed-map"
+    make clean
+    make CFLAGS="$CFLAGS"
+}
+
+package() {
+    cd "$srcdir/seed-map"
+    packaging/install.sh "$pkgdir" "/usr/share/licenses/$pkgname"
+}

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Seed Map
+GenericName=Minecraft seed finder and map
+Comment=Find Minecraft seeds with the spot you want, and see their biomes and structures in 2D and 3D
+Exec=/usr/bin/mcos-seed-map
+Icon=applications-games
+Categories=Game;Utility;
+Keywords=minecraft;seed;map;biome;structure;stronghold;slime;finder;chunkbase;
