@@ -21,8 +21,10 @@ def search(conds, tries, area=3000, mc=NEWEST, seed=7):
     state = ctypes.c_uint64(seed)
     seeds = (ctypes.c_uint64 * 8)()
     info = (ctypes.c_int * 32)()
+    stop, done, part = ctypes.c_int(0), ctypes.c_int(0), ctypes.c_int(0)
     n = core.lib.sm_search(mc, 0, 0, arr, len(conds), area, 1, ctypes.byref(state), tries,
-                           seeds, info, 8)
+                           seeds, info, 8, ctypes.byref(stop), ctypes.byref(done),
+                           ctypes.byref(part))
     return [(seeds[i] - (1 << 64) if seeds[i] >= 1 << 63 else seeds[i], info[4 * i],
              info[4 * i + 1], info[4 * i + 2], info[4 * i + 3]) for i in range(n)]
 
