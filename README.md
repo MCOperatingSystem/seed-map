@@ -1,7 +1,7 @@
 # Seed Map
 
 Find Minecraft Java Edition seeds that have the spot you want, then look at any seed
-on a map or in 3D. Everything is worked out on your computer, with no internet. Made
+on a map. Everything is worked out on your computer, with no internet. Made
 for MC OS and available in the MCOS Store.
 
 ## Find seeds
@@ -36,14 +36,6 @@ exists).
   `/tp` command, save the map as a picture.
 - **My worlds** reads the seed and version of your own worlds (`.minecraft`, Prism
   Launcher, the MC OS launcher and server), or any `level.dat`.
-
-## 3D
-
-The land around the map's centre in 3D, coloured by biome, with water at sea level and
-markers on structures. It is drawn by Seed Map itself, so it works with any graphics
-driver. Drag to turn, right-drag or W A S D to move, scroll to zoom.
-Heights are worked out 4 blocks at a time, so it shows the shape of the land rather
-than single blocks. Works for the Overworld and The End.
 
 ## Versions
 

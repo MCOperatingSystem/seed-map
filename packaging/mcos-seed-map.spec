@@ -1,7 +1,7 @@
 Name:           mcos-seed-map
 Version:        %{?app_version}%{!?app_version:0.1.0}
 Release:        1%{?dist}
-Summary:        Find Minecraft seeds with the spot you want, and map them in 2D and 3D
+Summary:        Find Minecraft seeds with the spot you want, and see them on a map
 License:        GPL-3.0-or-later AND MIT
 URL:            https://github.com/MCOperatingSystem/seed-map
 Source0:        %{name}-%{version}.tar.gz
@@ -16,8 +16,8 @@ Requires:       python3-pyqt6
 %description
 Describe one spot (in a mushroom island, a jungle within 300 blocks, spawn within
 500, a stronghold right below...) and Seed Map searches seeds for one that has it.
-Then see any seed on an offline map with biomes, structures and slime chunks, or
-look at the land in 3D. Minecraft Java Edition 1.7 to the newest release.
+Then see any seed on an offline map with biomes, structures and slime chunks.
+Minecraft Java Edition 1.7 to the newest release.
 
 %prep
 %autosetup

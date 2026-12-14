@@ -3,7 +3,7 @@
 pkgname=mcos-seed-map
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="Find Minecraft seeds with the spot you want, and map them in 2D and 3D"
+pkgdesc="Find Minecraft seeds with the spot you want, and see them on a map"
 arch=(x86_64)
 url="https://github.com/MCOperatingSystem/seed-map"
 license=(GPL-3.0-or-later MIT)
