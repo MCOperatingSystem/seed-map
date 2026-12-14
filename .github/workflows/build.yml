@@ -68,7 +68,6 @@ jobs:
           ls -l out
       - name: The store's "Build from source" works
         run: |
-          git config --global --add safe.directory '*'
           cp -r "$PWD" /tmp/src && chown -R builder /tmp/src
           su builder -c "cd /tmp/src && MCOS_SYSTEM=pacman MCOS_VERSION=0.0.1 MCOS_OUT=/tmp/src/o packaging/mcos-build.sh"
       - uses: actions/upload-artifact@v4
