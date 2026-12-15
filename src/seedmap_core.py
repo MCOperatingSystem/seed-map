@@ -4,6 +4,7 @@
 import ctypes
 import os
 import random
+import re
 
 LIB_DIRS = [os.environ.get("SEEDMAP_LIB", ""),
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build"),
@@ -58,6 +59,27 @@ def versions():
 
 
 MC_1_18 = lib.sm_version(b"1.18")
+
+
+_NUMBER = re.compile(r"[-+]?\d+(?:[.,]\d+)?")
+LIMIT = 30_000_000  # the world border
+
+
+def parse_place(x_text, z_text=""):
+    """(x, z) from what a person typed: two numbers, or coordinates pasted into one box
+    ("120 64 -340", "/tp @s 120 64 -340", "X: 120 Y: 64 Z: -340", "120, -340").
+    None when there's nothing usable."""
+    def numbers(t):
+        return [float(n.replace(",", ".")) for n in _NUMBER.findall(t or "")]
+    xs, zs = numbers(x_text), numbers(z_text)
+    if len(xs) >= 2:          # everything pasted into the X box
+        x, z = xs[0], xs[-1]
+    elif len(xs) == 1 and len(zs) >= 1:
+        x, z = xs[0], zs[-1]
+    else:
+        return None
+    clamp = lambda v: max(-LIMIT, min(LIMIT, int(v)))
+    return clamp(x), clamp(z)
 
 
 def parse_seed(text):

@@ -720,10 +720,14 @@ class Window(QMainWindow):
         self.apply()
 
     def go(self):
-        try:
-            x, z = int(float(self.gx.text())), int(float(self.gz.text()))
-        except ValueError:
+        place = core.parse_place(self.gx.text(), self.gz.text())
+        if place is None:
+            self.statusBar().showMessage("Type the X and Z of a place (numbers, like 120 and "
+                                         "-340), or paste coordinates copied from F3.", 6000)
             return
+        x, z = place
+        self.gx.setText(str(x))
+        self.gz.setText(str(z))
         self.map.go_to(x, z)
 
     def go_spawn(self):

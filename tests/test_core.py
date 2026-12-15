@@ -71,5 +71,20 @@ class Core(unittest.TestCase):
             self.assertEqual(core.biome_at(NEWEST, 0, False, seed, x, 63, z), 14)
 
 
+class Place(unittest.TestCase):
+    def test_typed_and_pasted(self):
+        P = core.parse_place
+        self.assertEqual(P("120", "-340"), (120, -340))
+        self.assertEqual(P("120.7", "-340.2"), (120, -340))
+        self.assertEqual(P("120 64 -340"), (120, -340))
+        self.assertEqual(P("/tp @s 120 64 -340", "0"), (120, -340))
+        self.assertEqual(P("X: 120 Y: 64 Z: -340"), (120, -340))
+        self.assertEqual(P("120, -340"), (120, -340))
+        self.assertEqual(P("99999999999", "0"), (30_000_000, 0))
+        self.assertIsNone(P("", ""))
+        self.assertIsNone(P("abc", "def"))
+        self.assertIsNone(P("12", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
