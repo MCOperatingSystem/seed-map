@@ -1,5 +1,6 @@
 # Tests Seed Map and builds it as .rpm (MC OS, Fedora), .deb (Debian, Ubuntu) and Arch
-# package. Every push to main publishes all three as a new GitHub release
+# package, for Intel/AMD (x86_64) and ARM (aarch64) computers. Every push to main publishes
+# them all as a new GitHub release
 # (v<VERSION>.<run number>), which is what the MCOS Store installs.
 name: Build
 
@@ -14,7 +15,14 @@ permissions:
 
 jobs:
   rpm:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
     container: fedora:latest
     defaults:
       run:
@@ -42,7 +50,7 @@ jobs:
         run: MCOS_SYSTEM=rpm MCOS_VERSION=0.0.1 MCOS_OUT=/tmp/src-build packaging/mcos-build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: seed-map-rpm
+          name: seed-map-rpm-${{ matrix.arch }}
           path: out/*.rpm
 
   arch:
@@ -75,8 +83,36 @@ jobs:
           name: seed-map-arch
           path: out/*.pkg.tar.zst
 
+  # Arch Linux ARM: same steps as the Arch package, in Arch Linux ARM's own system
+  arch-arm:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Arch package
+        run: |
+          version=$(cat VERSION).${{ github.run_number }}
+          mkdir -p out
+          packaging/arch/arch-arm.sh '
+            useradd -m builder
+            cp -r /src /tmp/src && chown -R builder /tmp/src
+            su builder -c "cd /tmp/src && MCOS_SYSTEM=pacman MCOS_VERSION='$version' \
+                MCOS_OUT=/tmp/src/arm-out packaging/mcos-build.sh"
+            cp /tmp/src/arm-out/*.pkg.tar.zst out/'
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seed-map-arch-aarch64
+          path: out/*.pkg.tar.zst
+
   deb:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - name: Build the .deb
@@ -94,12 +130,12 @@ jobs:
           QT_QPA_PLATFORM=offscreen timeout 15 mcos-seed-map 12345 || [ $? = 124 ]
       - uses: actions/upload-artifact@v4
         with:
-          name: seed-map-deb
+          name: seed-map-deb-${{ matrix.arch }}
           path: out/*.deb
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rpm, arch, deb]
+    needs: [rpm, arch, arch-arm, deb]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
