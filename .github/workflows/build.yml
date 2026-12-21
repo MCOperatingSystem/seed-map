@@ -122,7 +122,9 @@ jobs:
           dpkg-deb -I out/*.deb
           dpkg-deb -c out/*.deb
       - name: The store's "Build from source" works
-        run: MCOS_SYSTEM=deb MCOS_VERSION=0.0.1 MCOS_OUT=/tmp/src-build packaging/mcos-build.sh
+        run: |
+          MCOS_SYSTEM=deb MCOS_VERSION=0.0.1 MCOS_OUT=/tmp/src-build packaging/mcos-build.sh
+          rm out/mcos-seed-map_0.0.1-1_*.deb  # (it also leaves its package here: don't release that one)
       - name: Install it and open it
         run: |
           sudo apt-get update -q
