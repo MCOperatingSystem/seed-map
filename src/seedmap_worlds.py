@@ -5,6 +5,7 @@ import glob
 import gzip
 import os
 import struct
+import sys
 
 HOME = os.path.expanduser("~")
 DATA = os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local/share"))
@@ -21,6 +22,11 @@ SAVE_GLOBS = [
     os.path.join(DATA, "mcos/server/*/level.dat"),
     os.path.join(DATA, "mcos/server/world/level.dat"),
 ]
+if sys.platform == "win32":
+    ROAMING = os.environ.get("APPDATA") or os.path.join(HOME, "AppData", "Roaming")
+    SAVE_GLOBS = [os.path.join(ROAMING, p) for p in (
+        ".minecraft/saves/*/level.dat", "PrismLauncher/instances/*/*/saves/*/level.dat",
+        "ATLauncher/instances/*/saves/*/level.dat")]
 
 
 class NBTError(Exception):
