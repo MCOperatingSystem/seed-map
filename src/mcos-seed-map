@@ -11,6 +11,7 @@ import time
 sys.path.insert(0, os.environ.get("SEEDMAP_PY", "/usr/share/mcos-seed-map"))
 import seedmap_core as core  # noqa: E402
 import seedmap_worlds as worlds  # noqa: E402
+from seedmap_dark import apply_color_scheme  # noqa: E402
 from seedmap_finder import Finder  # noqa: E402
 
 from PyQt6.QtCore import (  # noqa: E402
@@ -776,6 +777,7 @@ def main():
     faulthandler.enable()  # prints where it was if the graphics driver crashes
     sys.excepthook = report_error
     app = QApplication(sys.argv)
+    apply_color_scheme(app)
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName("mcos-seed-map")
     win = Window()
