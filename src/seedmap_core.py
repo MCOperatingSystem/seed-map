@@ -5,18 +5,21 @@ import ctypes
 import os
 import random
 import re
+import sys
 
 LIB_DIRS = [os.environ.get("SEEDMAP_LIB", ""),
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build"),
+            os.path.dirname(os.path.abspath(__file__)),  # the Windows build
             "/usr/lib/mcos-seed-map"]
+LIB = "libmcos-seedmap" + (".dll" if sys.platform == "win32" else ".so")
 
 
 def _load():
     for d in LIB_DIRS:
-        path = os.path.join(d, "libmcos-seedmap.so")
+        path = os.path.join(d, LIB)
         if d and os.path.exists(path):
-            return ctypes.CDLL(path)
-    raise OSError("libmcos-seedmap.so not found (run make)")
+            return ctypes.CDLL(os.path.abspath(path))
+    raise OSError(LIB + " not found (run make)")
 
 
 lib = _load()

@@ -135,9 +135,36 @@ jobs:
           name: seed-map-deb-${{ matrix.arch }}
           path: out/*.deb
 
+  windows:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test on Windows
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check PyQt6
+          bash -c "make CC=gcc"
+          python -m unittest discover -s tests -v
+      - name: Build the installer
+        shell: pwsh
+        run: packaging/windows/build.ps1 -Version "$((Get-Content VERSION).Trim()).${{ github.run_number }}"
+      - name: Install it, open it, remove it
+        shell: pwsh
+        run: packaging/windows/try.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcos-seed-map-windows
+          path: out/*.exe
+
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rpm, arch, arch-arm, deb]
+    needs: [rpm, arch, arch-arm, deb, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
