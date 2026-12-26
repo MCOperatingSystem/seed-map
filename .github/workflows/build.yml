@@ -169,7 +169,7 @@ jobs:
       - uses: actions/checkout@v4
       - id: v
         run: echo "version=$(cat VERSION).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-      - uses: Kinggregv2/MCOS-store/phone-kit@claude/project-thread-kqotvg
+      - uses: Kinggregv2/MCOS-store/phone-kit@main
         with:
           version: ${{ steps.v.outputs.version }}
       - uses: actions/upload-artifact@v4
@@ -192,7 +192,7 @@ jobs:
         with:
           name: seed-map-android
           path: out
-      - uses: Kinggregv2/MCOS-store/phone-kit/test@claude/project-thread-kqotvg
+      - uses: Kinggregv2/MCOS-store/phone-kit/test@main
         with:
           api: ${{ matrix.api }}
       - uses: actions/upload-artifact@v4

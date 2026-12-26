@@ -16,3 +16,5 @@
 .seed { font-variant-numeric: tabular-nums; font-size: 15px; white-space: nowrap; }
 .row > button.mid { text-align: left; }
 .segment { width: 100%; }
+.nogap .pill > * + * { margin-left: 12px; }
+.nogap .fabs > * + * { margin-top: 10px; }
