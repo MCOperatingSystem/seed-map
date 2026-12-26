@@ -204,7 +204,7 @@ jobs:
           python -m pip install --disable-pip-version-check -q PyQt6
           make
           python -m unittest discover -s tests -v
-      - uses: Kinggregv2/MCOS-store/mac-kit@claude/project-thread-heu1pu
+      - uses: Kinggregv2/MCOS-store/mac-kit@main
         with:
           name: Seed Map
           slug: mcos-seed-map
