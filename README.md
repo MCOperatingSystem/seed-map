@@ -67,3 +67,9 @@ the packages and publishes them as release `v<VERSION>.<build number>`.
 
 World generation by [cubiomes](https://github.com/Cubitect/cubiomes) (MIT, in
 `vendor/cubiomes`). Seed Map itself is GPL-3.0-or-later.
+
+## On a phone
+
+The finder and the map as an Android app (`phone/`): install it with MCOS Updater, or take
+`seed-map-VERSION.apk` from the releases. To try its screens on a computer, see
+[the MCOS phone kit](https://github.com/Kinggregv2/MCOS-store/tree/main/phone-kit).
