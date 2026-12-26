@@ -2,11 +2,8 @@
 """Seed finder: describe one spot (in this biome, that biome within 300 blocks, spawn
 within 500, a stronghold right below...) and look through seeds for one that has it."""
 
-import ctypes
 import json
 import os
-import random
-import threading
 import time
 
 from PyQt6.QtCore import QObject, QSettings, Qt, QTimer, pyqtSignal
@@ -18,138 +15,34 @@ from PyQt6.QtWidgets import (
 )
 
 import seedmap_core as core
+import seedmap_search as search
+from seedmap_search import (
+    COND_BIOME, COND_SPAWN, COND_STRUCTURE, KINDS, biomes, structures,
+)
 
-COND_BIOME, COND_STRUCTURE, COND_SPAWN, COND_SLIME = 1, 2, 3, 4
-STRONGHOLD = -2
-KINDS = [("Biome", COND_BIOME), ("Structure", COND_STRUCTURE), ("World spawn", COND_SPAWN),
-         ("Slime chunk", COND_SLIME)]
-BATCH = 16
-
-
-class Cond(ctypes.Structure):
-    _fields_ = [("kind", ctypes.c_int), ("id", ctypes.c_int), ("dist", ctypes.c_int),
-                ("count", ctypes.c_int)]
-
-
-core.lib.sm_search.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
-                               ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                               ctypes.POINTER(ctypes.c_uint64), ctypes.c_int, ctypes.c_void_p,
-                               ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
-                               ctypes.c_void_p]
-core.lib.sm_biome_ids.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
-
-
-def biomes(mc, dim):
-    buf = (ctypes.c_int * 256)()
-    n = core.lib.sm_biome_ids(mc, dim, buf, 256)
-    out = [(core.biome_name(mc, buf[i]), buf[i]) for i in range(n)]
-    return sorted(out)
-
-
-def structures(mc, dim):
-    out = []
-    if dim == core.OVERWORLD:
-        out.append(("Stronghold", STRONGHOLD))
-    for stype, name, _l, _c, sdim, _z in core.STRUCTURES:
-        if sdim == dim and core.structure_in_version(stype, mc):
-            out.append((name, stype))
-    return out
-
-
-class Search(QObject):
+class Search(QObject, search.Search):
     found = pyqtSignal(object, int, int, int, int)  # seed, spot x, z, spawn x, z
     progress = pyqtSignal(int)                       # seeds tried so far
     done = pyqtSignal(str)
 
-    def __init__(self, mc, large, dim, conds, area, mode, start, limit, threads):
-        super().__init__()
-        self.args = (mc, large, dim)
-        self.conds = (Cond * len(conds))(*[Cond(*c) for c in conds])
-        self.n = len(conds)
-        self.area, self.mode, self.start, self.limit = area, mode, start, limit
-        self.threads = threads
-        self.stop_flag = threading.Event()
-        self.cstop = ctypes.c_int(0)            # read by the C search, even mid-seed
-        nw = threads if mode != "one" else 1
-        self.done_n = (ctypes.c_int * nw)()      # seeds checked, per worker
-        self.part = (ctypes.c_int * nw)()        # thousandths of the current seed's area
-        self.matches = 0
-        self.lock = threading.Lock()
-        self.next_seq = start
+    def __init__(self, *args):
+        QObject.__init__(self)
+        search.Search.__init__(self, *args)
 
-    @property
-    def tried(self):
-        return sum(self.done_n)
-
-    def current_part(self):
-        """How far (0..1) the workers are, on average, through the seeds they are on."""
-        return sum(self.part) / (1000.0 * len(self.part))
-
-    def run(self):
-        self.workers = [threading.Thread(target=self._work, args=(i,), daemon=True)
-                        for i in range(len(self.done_n))]
-        for w in self.workers:
-            w.start()
-        threading.Thread(target=self._watch, daemon=True).start()
-
-    def stop(self):
-        self.stop_flag.set()
-        self.cstop.value = 1
-
-    def _watch(self):
-        for w in self.workers:
-            w.join()
+    def _tell(self, signal, *args):
         try:
-            self._report()
+            signal.emit(*args)
         except RuntimeError:  # the window was closed
-            pass
+            self.stop()
 
-    def _report(self):
-        self.progress.emit(self.tried)
-        if self.mode == "one":
-            msg = "This seed has that spot." if self.matches else "This seed has no such spot in the area."
-        elif self.stop_flag.is_set() and self.matches < self.limit:
-            msg = "Stopped."
-        else:
-            msg = "Done."
-        self.done.emit(msg)
+    def on_found(self, *spot):
+        self._tell(self.found, *spot)
 
-    def _work(self, i):
-        mc, large, dim = self.args
-        seeds = (ctypes.c_uint64 * BATCH)()
-        info = (ctypes.c_int * (4 * BATCH))()
-        state = ctypes.c_uint64(random.getrandbits(64))
-        rand = 1
-        while not self.stop_flag.is_set():
-            if self.mode == "one":
-                state.value, tries, rand = core.u64(self.start), 1, 0
-                self.stop_flag.set()
-            elif self.mode == "count":
-                with self.lock:
-                    state.value = core.u64(self.next_seq)
-                    self.next_seq += BATCH
-                tries, rand = BATCH, 0
-            else:
-                tries = BATCH
-            n = core.lib.sm_search(mc, int(large), dim, self.conds, self.n, self.area, rand,
-                                   ctypes.byref(state), tries, seeds, info, BATCH,
-                                   ctypes.byref(self.cstop),
-                                   ctypes.byref(self.done_n, 4 * i), ctypes.byref(self.part, 4 * i))
-            with self.lock:
-                for k in range(n):
-                    if self.matches >= self.limit:
-                        break
-                    self.matches += 1
-                    s = seeds[k]
-                    s = s - (1 << 64) if s >= 1 << 63 else s
-                    self.found.emit(s, info[4 * k], info[4 * k + 1], info[4 * k + 2],
-                                    info[4 * k + 3])
-                if self.matches >= self.limit:
-                    self.stop()
-            try:
-                self.progress.emit(self.tried)
-            except RuntimeError:  # the window was closed
-                return
+    def on_progress(self, tried):
+        self._tell(self.progress, tried)
+
+    def on_done(self, message):
+        self._tell(self.done, message)
 
 
 class CondRow(QWidget):
@@ -357,25 +250,10 @@ class Finder(QWidget):
 
     def check(self):
         """Explains conditions that can never all be met."""
-        msgs = []
-        conds = self.conds()
-        spawn = [c[2] for c in conds if c[0] == COND_SPAWN]
-        sh = [c[2] for c in conds if c[0] == COND_STRUCTURE and c[1] == STRONGHOLD]
-        if spawn and sh and self.mc() >= core.lib.sm_version(b"1.9"):
-            if min(spawn) + min(sh) < 1000:
-                msgs.append("Strongholds are never closer than about 1,280 blocks to 0, 0 and the "
-                            "world spawn is always close to 0, 0, so a spot this near to both "
-                            "almost never exists. Try a bigger spawn distance (about 1,500).")
-        if spawn and self.dim() != core.OVERWORLD:
-            msgs.append("The world spawn is in the Overworld: pick the Overworld for the spot.")
-        biomes_at = {c[1] for c in conds if c[0] == COND_BIOME and c[2] == 0}
-        if len(biomes_at) > 1:
-            msgs.append("The spot can only be in one biome at a time (two biomes 'within 0').")
-        if not conds:
-            msgs.append("Add at least one condition.")
+        msgs, hopeless = search.problems(self.mc(), self.dim(), self.conds())
         self.warning.setText("\n".join(msgs))
         self.warning.setVisible(bool(msgs))
-        return not msgs or msgs == [msgs[0]] and "almost never" in msgs[0]
+        return not hopeless
 
     # --- search -----------------------------------------------------------------------
     def toggle(self):
@@ -468,7 +346,6 @@ class Finder(QWidget):
         except ValueError:
             conds = None
         if conds is None:  # an example to start from
-            conds = [(COND_BIOME, 14, 0, 1), (COND_BIOME, 21, 300, 1), (COND_SPAWN, 0, 2000, 1),
-                     (COND_STRUCTURE, STRONGHOLD, 0, 1)]
+            conds = search.EXAMPLE
         for c in conds:
             self.add_row(*c)

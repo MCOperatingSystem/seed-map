@@ -1,0 +1,7 @@
+{
+  "id": "org.mcos.seedmap",
+  "name": "Seed Map",
+  "apk": "seed-map",
+  "python": ["../src/seedmap_core.py", "../src/seedmap_search.py"],
+  "cmake": "CMakeLists.txt"
+}

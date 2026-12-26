@@ -1,0 +1,13 @@
+# libmcos-seedmap.so for phones: the same files as the Makefile
+cmake_minimum_required(VERSION 3.18)
+project(seedmap C)
+set(CMAKE_BUILD_TYPE Release)
+set(top ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set(files)
+foreach(f noise biomes layers biomenoise generator finders util quadbase)
+  list(APPEND files ${top}/vendor/cubiomes/${f}.c)
+endforeach()
+add_library(mcos-seedmap SHARED ${top}/src/seedmap.c ${files})
+target_compile_options(mcos-seedmap PRIVATE -O2 -fwrapv -w)
+target_link_options(mcos-seedmap PRIVATE -Wl,-z,max-page-size=16384)
+target_link_libraries(mcos-seedmap m)
