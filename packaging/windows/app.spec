@@ -8,7 +8,7 @@ root = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 src = os.path.join(root, "src")
 sys.path.insert(0, src)
 hidden, datas, binaries = [], [(os.path.join(root, "VERSION"), ".")], []
-binaries.append((os.path.join(root, "build", "libmcos-seedmap.dll"), "."))
+binaries.append((os.path.join(root, "build", "libmcos-seedmap" + (".dll" if sys.platform == "win32" else ".so")), "."))
 
 a = Analysis([os.path.join(root, "src/mcos-seed-map")], pathex=[src], hiddenimports=hidden,
              datas=datas, binaries=binaries, excludes=["tkinter"],

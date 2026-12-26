@@ -9,7 +9,7 @@ import sys
 
 LIB_DIRS = [os.environ.get("SEEDMAP_LIB", ""),
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build"),
-            os.path.dirname(os.path.abspath(__file__)),  # the Windows build
+            os.path.dirname(os.path.abspath(__file__)),  # the Windows and Mac builds
             "/usr/lib/mcos-seed-map"]
 LIB = "libmcos-seedmap" + (".dll" if sys.platform == "win32" else ".so")
 
