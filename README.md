@@ -45,6 +45,11 @@ and structures.
 ## Install
 
 **Windows:** run `mcos-seed-map-VERSION-windows-setup.exe` from [Releases](../../releases/latest).
+On a PC with an ARM processor (Snapdragon), take `mcos-seed-map-VERSION-windows-arm64-setup.exe`.
+
+**Mac (not tested):** `mcos-seed-map-VERSION-mac-apple-silicon-untested.dmg`, or `mac-intel` for an Intel Mac, from
+[Releases](../../releases/latest). Nobody has tried it on a real Mac, so parts of it may not work. macOS 14 or newer; the first
+time, allow it in System Settings > Privacy & Security.
 
 **Linux:** From the MCOS Store, or download the package for your system from the latest
 release: `.pkg.tar.zst` (Arch, MC OS), `.rpm` (Fedora) or `.deb` (Debian, Ubuntu).

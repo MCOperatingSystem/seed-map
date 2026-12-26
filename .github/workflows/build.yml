@@ -136,7 +136,13 @@ jobs:
           path: out/*.deb
 
   windows:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: windows-latest}
+          - {arch: arm64, runner: windows-11-arm}
     env:
       PYTHONUTF8: "1"
     steps:
@@ -146,10 +152,20 @@ jobs:
           python-version: "3.13"
       - name: Test on Windows
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --disable-pip-version-check PyQt6
-          bash -c "make CC=gcc"
+          if ("${{ matrix.arch }}" -eq "arm64") {
+            # the gcc that's here only makes Intel/AMD programs
+            gh release download --repo mstorsjo/llvm-mingw --pattern "*-ucrt-aarch64.zip" --output llvm-mingw.zip
+            Expand-Archive llvm-mingw.zip llvm-mingw
+            $env:PATH = "$((Get-ChildItem llvm-mingw)[0].FullName)\bin;$env:PATH"
+            bash -c "mingw32-make CC=aarch64-w64-mingw32-gcc"
+          } else {
+            bash -c "make CC=gcc"
+          }
           python -m unittest discover -s tests -v
       - name: Build the installer
         shell: pwsh
@@ -159,8 +175,45 @@ jobs:
         run: packaging/windows/try.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: mcos-seed-map-windows
+          name: mcos-seed-map-windows-${{ matrix.arch }}
           path: out/*.exe
+
+  # The Mac version. Nobody tests it on a real Mac, and its file name, first start and the release say so.
+  mac:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {chip: apple-silicon, runner: macos-15}
+          - {chip: intel, runner: macos-15-intel}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: v
+        run: echo "version=$(cat VERSION).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - name: Test on Mac
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install --disable-pip-version-check -q PyQt6
+          make
+          python -m unittest discover -s tests -v
+      - uses: Kinggregv2/MCOS-store/mac-kit@main
+        with:
+          name: Seed Map
+          slug: mcos-seed-map
+          version: ${{ steps.v.outputs.version }}
+          pip: PyQt6
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcos-seed-map-mac-${{ matrix.chip }}
+          path: out/*.dmg
 
   # The phone app (phone/), made with the kit all MCOS phone apps share
   android:
@@ -204,7 +257,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rpm, arch, arch-arm, deb, windows, android, android-test]
+    needs: [rpm, arch, arch-arm, deb, windows, mac, android, android-test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -215,8 +268,9 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTE: "**Mac:** the Mac version (.dmg) is not tested. Nobody has tried it on a real Mac, so parts of it may not work."
         run: |
           tag=v$(cat VERSION).${{ github.run_number }}
           ls -l out
           gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Seed Map $tag" --generate-notes
+            --title "Seed Map $tag" --notes "$NOTE" --generate-notes

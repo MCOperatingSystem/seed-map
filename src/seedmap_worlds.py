@@ -27,6 +27,11 @@ if sys.platform == "win32":
     SAVE_GLOBS = [os.path.join(ROAMING, p) for p in (
         ".minecraft/saves/*/level.dat", "PrismLauncher/instances/*/*/saves/*/level.dat",
         "ATLauncher/instances/*/saves/*/level.dat")]
+elif sys.platform == "darwin":
+    SUPPORT = os.path.join(HOME, "Library", "Application Support")
+    SAVE_GLOBS = [os.path.join(SUPPORT, p) for p in (
+        "minecraft/saves/*/level.dat", "PrismLauncher/instances/*/*/saves/*/level.dat",
+        "ATLauncher/instances/*/saves/*/level.dat", "com.atlauncher.ATLauncher/instances/*/saves/*/level.dat")]
 
 
 class NBTError(Exception):
