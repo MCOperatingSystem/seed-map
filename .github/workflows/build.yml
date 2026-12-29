@@ -167,6 +167,9 @@ jobs:
             bash -c "make CC=gcc"
           }
           python -m unittest discover -s tests -v
+      - uses: Kinggregv2/MCOS-store/windows-kit@main  # the MCOS signature
+        with:
+          key: ${{ github.event_name != 'pull_request' && secrets.MCOS_SIGNING_KEY || '' }}
       - name: Build the installer
         shell: pwsh
         run: packaging/windows/build.ps1 -Version "$((Get-Content VERSION).Trim()).${{ github.run_number }}"

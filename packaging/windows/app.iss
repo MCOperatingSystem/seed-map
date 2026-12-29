@@ -32,6 +32,9 @@ WizardStyle=modern
 UninstallDisplayName=Seed Map
 CloseApplications=force
 RestartApplications=no
+#ifdef Sign
+SignTool=mcos
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "Put Seed Map on the desktop"; Flags: unchecked
